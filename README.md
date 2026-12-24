@@ -1,0 +1,527 @@
+# GooseGram
+
+GooseGram is a Telegram Bot API library for the
+[Goose](https://github.com/aardappel/goose) programming language, the
+Telegram companion of
+[goose-wa](https://github.com/jochris/goose-wa). It talks to the
+official Bot API over HTTPS with a small typed client: long polling or
+webhooks, messages and media, inline and reply keyboards, callback
+answers, group administration, file downloads, and structured Telegram
+errors with automatic retry, including 429 `retry_after` handling.
+
+Status: **version 1.0.0**. The client, parsers, retry logic and
+HTTP transport are covered by unit tests, an in-process mock transport
+and a local HTTP mock server. It has **not** been live-tested against
+Telegram yet, so treat the first live run with a real bot token as a
+verification step, not a formality. Nothing here needs a user account
+or MTProto; a bot token from BotFather is enough.
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quickstart](#quickstart)
+- [Concepts](#concepts)
+- [API reference](#api-reference)
+- [Project structure](#project-structure)
+- [Examples](#examples)
+- [Tests](#tests)
+- [Protocol notes](#protocol-notes)
+- [Limitations](#limitations)
+- [Security notes](#security-notes)
+- [Development](#development)
+
+## Features
+
+| Area | Status |
+| --- | --- |
+| Bot client with token validation and environment loading | Mock-tested |
+| Configurable host, port, TLS, timeout, retries and poll timeout | Unit-tested |
+| Structured Telegram errors with 429 `retry_after` and `migrate_to_chat_id` | Unit-tested |
+| Automatic retry with exponential backoff for transient failures | Mock-tested |
+| `getMe`, `logOut`, `close` | Mock-tested |
+| Long polling `getUpdates` with offset tracking | Mock-tested |
+| Webhook set, delete and info, plus secret comparison | Mock-tested |
+| Send, reply, edit, delete, forward and copy messages | Mock-tested |
+| Photo, video, animation, audio, voice, document, sticker and video note | Mock-tested |
+| Media upload by bytes or file path, multipart encoded | HTTP mock-tested |
+| Media groups of 2 to 10 items by file id or URL | Mock-tested |
+| Inline keyboard, reply keyboard, remove keyboard and force reply | Unit-tested |
+| Callback query answers, inline query answers, web app answers | Mock-tested |
+| Chat action, dice, location, venue, contact and poll | Implemented, parser-tested |
+| `getChat`, member count, member and administrators | Mock-tested |
+| Ban, unban, restrict, promote and custom administrator title | Mock-tested |
+| Pin, unpin and unpin all messages | Mock-tested |
+| Invite links and join request approval | Mock-tested |
+| Chat title, description, photo and sticker set | Implemented |
+| `getFile` and file download to memory or disk | HTTP mock-tested |
+| Bot commands, name, description, menu button and default rights | Mock-tested |
+| Typed Update, Message, User, Chat and CallbackQuery parsing | Unit-tested |
+| In-process mock transport for testing bots without Telegram | Unit-tested |
+| Live Telegram verification | Not yet, needs a bot token |
+
+## Requirements
+
+- The Goose compiler. GooseGram is developed with Goose v2026.6 on
+  Linux x86-64.
+- OpenSSL (`libssl`) for the HTTPS transport, linked through the
+  `ssl` extern block in `transport/http.goose:7`.
+- A Telegram bot token from BotFather for live use. Tests and the
+  mock transport need no token and no network.
+- Optional: an HTTP proxy through the `https_proxy` or `HTTPS_PROXY`
+  environment variable for TLS connections.
+
+## Install
+
+GooseGram is not published yet. Until the first release is pushed,
+clone or copy this folder and import it by relative path from your
+program, the same way the programs in `examples/` do: each one imports
+the package from the parent folder and uses the `goosegram::` prefix
+for every call. Once published, the import switches to the repository
+path with a pinned revision, like goose-wa imports its signal package.
+
+Keep the bot token out of source code. The client reads it from the
+`BOT_TOKEN` environment variable (`client/client.goose:33`), or from
+a named variable with `bot_from_env_named`
+(`client/client.goose:37`).
+
+## Quickstart
+
+1. Create a bot with BotFather and put its token in the `BOT_TOKEN`
+   environment variable.
+2. Run `goose run examples/basic.goose`. It prints the library name
+   and version, then calls `getMe` (`client/bot.goose:3`) and prints
+   the bot username, group and inline capabilities. Without a token
+   it prints the version and stops, which is the fastest smoke test.
+3. Run `goose run examples/polling.goose`. It long-polls
+   `getUpdates` through `poll_updates` (`client/updates.goose:42`),
+   prints every update, answers `/start`, `/ping` and `/echo`, and
+   acknowledges callback queries. Pass a round count after `--` to
+   stop after that many poll rounds instead of running forever.
+4. Message your bot from Telegram. Command parsing is
+   `message_command` (`types/message.goose:197`): it strips the
+   leading slash and any `@BotName` suffix, lowercases the command,
+   and returns the remaining text as arguments.
+5. Try `examples/keyboard.goose -- <chat-id>` to send an inline
+   keyboard, then watch the callback arrive in the polling example.
+   `examples/message.goose`, `examples/media.goose`,
+   `examples/group.goose` and `examples/file.goose` cover sending
+   text, sending media by file or file id, inspecting a chat, and
+   downloading a file by file id.
+6. For production, prefer a webhook: `examples/webhook.goose` shows
+   info, set and delete. Set `WEBHOOK_SECRET` so Telegram sends the
+   secret header, and compare it with `webhook_secret_matches`
+   (`client/updates.goose:153`) before parsing the body with
+   `parse_webhook_update` (`client/updates.goose:149`).
+
+Every API call returns the result plus a `TgError`. Check it with
+`error_is_none` (`errors.goose:42`) and print it with
+`error_describe` (`errors.goose:101`). The examples all follow this
+pattern.
+
+## Concepts
+
+### Client and options
+
+`Bot` (`client/client.goose:6`) holds the token, options, polling
+offset, last error and the cached `getMe` user. `new_bot`
+(`client/client.goose:15`) uses default options;
+`new_bot_with_options` (`client/client.goose:19`) takes a
+`BotOptions` (`config.goose:20`): host, port, TLS on or off, request
+timeout in milliseconds, maximum retries, retry base delay, maximum
+retry wait, long-poll timeout in seconds, mock transport switch and
+log level. Defaults are `api.telegram.org:443` over TLS, 30 second
+timeout, 3 retries, 500 millisecond base delay, 60 second maximum
+retry wait and a 30 second poll. `options_normalize`
+(`config.goose:45`) clamps out-of-range values instead of failing,
+so a partial options struct is safe to pass. `local_options`
+(`config.goose:90`) points the client at a plain-HTTP local server
+for tests, and `mock_options` (`config.goose:98`) enables the
+in-process mock transport.
+
+Token validation is structural only: non-empty, at most 128 bytes and
+containing a colon. Whether Telegram accepts it is decided by the
+first API call, usually `getMe`. `bot_masked_token`
+(`client/client.goose:84`) returns a log-safe masked form.
+
+### Errors and retry
+
+Every failure is a `TgError` (`errors.goose:18`) with a kind, the
+Telegram error code, the description, `retry_after` seconds for 429
+responses and `migrate_to_chat_id` for group-to-supergroup migration.
+Kinds cover invalid argument, unauthorized, forbidden, not found,
+conflict, rate limited, server, transport, timeout, protocol and
+unknown; `error_kind_from_code` (`errors.goose:50`) maps HTTP codes
+to kinds. The response envelope parser is `parse_envelope`
+(`api/json_util.goose:273`).
+
+Calls retry automatically when the error is retryable
+(`error_is_retryable`, `errors.goose:62`): rate limited, server,
+transport and timeout failures retry with exponential backoff, and a
+429 waits at least `retry_after` seconds, capped by the configured
+maximum wait. The wait calculation is `retry_wait_ms`
+(`errors.goose:127`) and the retry loop is `call_with_retry`
+(`client/call.goose:42`). Permanent errors such as 401, 403 and 404
+return immediately. Set `max_retries` to 0 to disable retrying and
+handle 429 yourself.
+
+### Chat ids
+
+`ChatId` (`types/input.goose:5`) is either a numeric id built with
+`chat_id` (`types/input.goose:10`) or a public username built with
+`chat_username` (`types/input.goose:14`), with or without the leading
+`@`. Every send and administration function takes a `ChatId`, so
+private chats, groups, supergroups and channels share one code path.
+
+### Updates, polling and webhooks
+
+`Update` (`types/update.goose:83`) carries the update id, a kind, and
+the payload for message, edited message, channel post, edited channel
+post, callback query, inline query, chosen inline result, chat member
+change, my chat member change, join request and poll answer. Other
+update kinds are recognized by name through `update_kind_from_name`
+(`types/update.goose:137`) but not parsed into payloads yet.
+`update_effective_message` (`types/update.goose:172`) returns
+whichever message variant an update carries.
+
+`poll_updates` keeps the offset in the bot: it requests updates from
+the stored offset, then advances past the highest update id seen, so
+a simple loop never reprocesses an update. `get_updates`
+(`client/updates.goose:5`) exposes explicit offset, limit, timeout
+and allowed-updates control, and `confirm_updates`
+(`client/updates.goose:66`) advances the offset manually.
+`poll_updates_allowed` (`client/updates.goose:53`) restricts the
+update kinds Telegram sends, which is worth doing for busy bots.
+
+A webhook and long polling are mutually exclusive on Telegram's side:
+setting a webhook stops `getUpdates`, and deleting it resumes
+polling. `set_webhook` (`client/updates.goose:75`) supports a
+self-signed certificate upload, maximum connections, allowed updates,
+dropping pending updates and the secret token.
+
+### Messages and media
+
+`Message` (`types/message.goose:86`) is a fixed-size struct covering
+text, caption, entities, photos, audio, document, video, animation,
+voice, video note, sticker, contact, location, venue, poll, dice,
+service events such as joins and title changes, the pinned message
+id, reply target id and whether an inline keyboard is attached.
+`message_kind` (`types/message.goose:150`) classifies it.
+
+Sending text takes `SendOptions` (`types/input.goose:39`): parse
+mode, link preview switch, silent delivery, content protection,
+reply target and reply markup JSON. `send_options_html`
+(`types/input.goose:50`) and `send_options_markdown`
+(`types/input.goose:56`) are the common presets, and
+`options_with_markup` (`types/input.goose:62`) attaches a keyboard.
+
+Each media kind has three send forms: by file id or URL
+(`send_photo`, `client/media.goose:59`), by uploaded bytes with a
+filename (`send_photo_upload`, `client/media.goose:66`), and by local
+file path (`send_photo_file`, `client/media.goose:74`). The same
+pattern covers video, animation, audio, voice, document, sticker and
+video note. `MediaOptions` (`types/input.goose:69`) carries caption,
+caption parse mode, duration, dimensions, performer, title, thumbnail
+file id, spoiler, silent delivery and reply markup. Sticker sends
+also accept the emoji field. `send_media_group`
+(`client/media.goose:268`) sends 2 to 10 photos, videos, audio or
+documents as one album, built with the `input_photo`, `input_video`,
+`input_audio` and `input_document` constructors
+(`types/input.goose:143`).
+
+### Keyboards and callbacks
+
+Inline keyboards are built row by row: `inline_keyboard_new`
+(`types/keyboard.goose:73`), button constructors for callback, URL,
+web app, switch-inline, switch-inline-current and pay buttons
+(`types/keyboard.goose:27`), then `inline_keyboard_add_row`
+(`types/keyboard.goose:77`) and `inline_keyboard_json`
+(`types/keyboard.goose:134`) for the markup string. Rows hold at
+most 8 buttons and keyboards at most 32 rows. Reply keyboards follow
+the same shape with text, contact, location and web app buttons,
+plus resize, one-time, persistent, selective and placeholder options
+(`types/keyboard.goose:193`). `reply_keyboard_remove_json`
+(`types/keyboard.goose:280`) and `force_reply_json`
+(`types/keyboard.goose:294`) produce the other two markup forms.
+
+Callback queries arrive inside updates; answer them with
+`answer_callback_query` (`client/interaction.goose:10`) or the text
+and alert shortcuts next to it, so the user's client stops showing a
+loading indicator. Inline queries are answered with article results
+built by `inline_article` (`client/interaction.goose:50`) and sent
+through `answer_inline_query` (`client/interaction.goose:89`).
+
+### Mock transport
+
+Setting `use_mock` in the options, or using `mock_options`, routes
+every API call to an in-process queue instead of the network. Queue
+responses with `mock_push_ok` (`api/mock.goose:42`) and
+`mock_push_error` (`api/mock.goose:50`), run the bot logic, then
+inspect what it sent through `mock_request_count`,
+`mock_last_request_path` and `mock_last_request_body`
+(`api/mock.goose:80`). This is how the client tests run, and it works
+for testing your own bot handlers without a token.
+
+### Fixed-size types
+
+Goose structs with growable fields can only live in restricted
+places, so GooseGram types use fixed-size string fields: message text
+up to 4096 bytes, captions 1024, file ids 256, markup 8192, and so
+on. Parsing truncates longer values on a UTF-8 boundary through
+`trunc_str` (`api/json_util.goose:6`) instead of failing. Telegram's
+own limits are close to these sizes, so truncation is rare in
+practice, but a very long description or bio can be cut.
+
+## API reference
+
+### Client and configuration
+
+- `new_bot`, `new_bot_with_options`, `bot_from_env`,
+  `bot_from_env_named`, `bot_is_valid`, `bot_error`,
+  `bot_clear_error`, `bot_masked_token` in `client/client.goose`.
+- `default_options`, `options_normalize`, `options_is_valid`,
+  `local_options`, `mock_options`, `library_name`,
+  `library_version` in `config.goose`.
+- `no_error`, `tg_error`, `error_is_none`, `error_is_kind`,
+  `error_is_retryable`, `error_kind_name`, `error_describe`,
+  `retry_wait_ms` in `errors.goose`.
+- `set_log_level`, `current_log_level`, `log_debug`, `log_info`,
+  `log_warn`, `log_error`, `log_tg_error` in `logger.goose`. Logging
+  is off by default and writes to standard output with a `goosegram`
+  prefix.
+
+### Bot identity and settings
+
+- `get_me` (`client/bot.goose:3`), `log_out`
+  (`client/bot.goose:18`), `close_bot` (`client/bot.goose:22`).
+- `set_my_commands` (`client/bot.goose:26`), `delete_my_commands`,
+  `get_my_commands`, with scope builders `command_scope_default`
+  through `command_scope_chat_member` (`client/bot.goose:77`).
+- `set_my_name`, `get_my_name`, `set_my_description`,
+  `get_my_description`, `set_my_short_description`,
+  `get_my_short_description` in `client/bot.goose`.
+- `set_chat_menu_button`, `get_chat_menu_button` with raw JSON menu
+  buttons, and `set_my_default_administrator_rights`.
+
+### Updates and webhooks
+
+- `get_updates` (`client/updates.goose:5`), `poll_updates`
+  (`client/updates.goose:42`), `poll_updates_allowed`,
+  `confirm_updates`.
+- `set_webhook` (`client/updates.goose:75`), `set_webhook_url`,
+  `delete_webhook`, `get_webhook_info`.
+- `parse_webhook_update` and `webhook_secret_matches` for the
+  receiving side.
+
+### Messages
+
+- `send_message` (`client/message.goose:5`), `send_message_html`,
+  `send_message_markdown`, `reply_message`.
+- `forward_message`, `forward_messages`, `copy_message`,
+  `copy_messages`.
+- `edit_message_text`, `edit_inline_message_text`,
+  `edit_message_caption`, `edit_message_reply_markup`.
+- `delete_message`, `delete_messages`, `pin_chat_message`,
+  `unpin_chat_message`, `unpin_all_chat_messages`.
+- `send_chat_action` (`client/message.goose:263`), `send_dice`,
+  `send_location`, `send_venue`, `send_contact`, `send_poll`,
+  `stop_poll`, `set_message_reaction`.
+
+### Media
+
+- `send_photo`, `send_video`, `send_animation`, `send_audio`,
+  `send_voice`, `send_document`, `send_sticker`, `send_video_note`,
+  each with `_upload` and `_file` variants, in `client/media.goose`.
+- `send_media_group` (`client/media.goose:268`) and
+  `edit_message_media` (`client/media.goose:313`).
+- `get_user_profile_photos` (`client/media.goose:326`) returns the
+  total count and a flattened list of photo sizes.
+- `photo_largest` (`types/media.goose:102`) picks the biggest size
+  from a photo array, and `mime_from_filename`
+  (`types/media.goose:116`) maps common extensions for uploads.
+
+### Chats and administration
+
+- `get_chat` (`client/chat.goose:6`), `get_chat_member_count`,
+  `get_chat_member`, `get_chat_administrators`, `leave_chat`.
+- `ban_chat_member`, `unban_chat_member`, `restrict_chat_member`,
+  `promote_chat_member`, `set_chat_administrator_custom_title`,
+  `ban_chat_sender_chat`, `unban_chat_sender_chat`,
+  `set_chat_permissions`, with `permissions_json` and
+  `all_permissions` (`client/chat.goose:98`).
+- `export_chat_invite_link`, `create_chat_invite_link`,
+  `edit_chat_invite_link`, `revoke_chat_invite_link`,
+  `approve_chat_join_request`, `decline_chat_join_request`.
+- `set_chat_title`, `set_chat_description`, `set_chat_photo`,
+  `set_chat_photo_file`, `delete_chat_photo`,
+  `set_chat_sticker_set`, `delete_chat_sticker_set`.
+
+### Interaction and files
+
+- `answer_callback_query` (`client/interaction.goose:10`),
+  `answer_callback_text`, `answer_callback_alert`, `inline_article`,
+  `answer_inline_query`, `answer_web_app_query`.
+- `get_file` (`client/file.goose:6`), `download_file`,
+  `download_file_to`, `download_file_path`, `file_download_url`.
+
+### Types and parsing
+
+- `User` with `user_display_name` and `user_mention` in
+  `types/user.goose`.
+- `Chat`, `ChatMember`, `ChatPermissions`, `ChatInviteLink`,
+  `ChatAdministratorRights` in `types/chat.goose`.
+- `PhotoSize`, `Audio`, `Document`, `Video`, `Animation`, `Voice`,
+  `VideoNote`, `Sticker`, `TgFile` in `types/media.goose`.
+- `Message`, `MessageEntity`, `Contact`, `Location`, `Venue`, `Poll`,
+  `PollOption`, `Dice` in `types/message.goose`.
+- `Update`, `CallbackQuery`, `InlineQuery`, `ChosenInlineResult`,
+  `ChatMemberUpdated`, `ChatJoinRequest`, `PollAnswer` in
+  `types/update.goose`.
+- Parsers for every type above in `api/parse.goose`, including
+  `parse_update` (`api/parse.goose:832`) and `parse_updates`
+  (`api/parse.goose:840`) for webhook bodies and stored JSON.
+
+## Project structure
+
+```text
+goosegram/
+  goosegram.goose        package entry, imports every module
+  config.goose           BotOptions, defaults, normalization
+  errors.goose           TgError, kinds, retry wait calculation
+  logger.goose           leveled logger, off by default
+  types/
+    user.goose           User, display name, mention
+    chat.goose           Chat, ChatMember, permissions, invite links
+    media.goose          photo, audio, video, sticker, file types
+    message.goose        Message, entities, poll, command parsing
+    update.goose         Update, callback, inline, member updates
+    keyboard.goose       inline and reply keyboard builders
+    input.goose          ChatId, send and media options, commands
+  api/
+    json_util.goose      JSON parameter builder, envelope parser
+    parse.goose          typed JSON parsers for API objects
+    mock.goose           in-process mock transport and recorder
+  transport/
+    http.goose           HTTPS client over OpenSSL, proxy, redirects
+  client/
+    client.goose         Bot struct, construction, token handling
+    call.goose           call pipeline, retry loop, multipart builder
+    bot.goose            getMe, commands, name, menu button
+    updates.goose        long polling and webhooks
+    message.goose        send, edit, delete, forward, pin, poll
+    media.goose          media sends, albums, profile photos
+    chat.goose           chat info and administration
+    interaction.goose    callback, inline and web app answers
+    file.goose           getFile and downloads
+  examples/              one runnable program per topic
+  test/                  unit, mock and HTTP mock tests
+```
+
+## Examples
+
+| Example | Shows |
+| --- | --- |
+| `examples/basic.goose` | Version print and `getMe` |
+| `examples/polling.goose` | Long polling loop, commands, callbacks |
+| `examples/webhook.goose` | Webhook info, set and delete |
+| `examples/message.goose` | Chat action and sending text |
+| `examples/media.goose` | Sending media by file path or file id |
+| `examples/keyboard.goose` | Inline keyboard with callback and URL buttons |
+| `examples/group.goose` | Chat info, member count, administrators |
+| `examples/file.goose` | Downloading a file by file id |
+
+Examples read the token from `BOT_TOKEN` and take chat ids and other
+input as arguments after `--`. They are checked with the compiler in
+development but are not run against Telegram by the test suite.
+
+## Tests
+
+| Test | Covers |
+| --- | --- |
+| `test/config_test.goose` | Options defaults, normalization, validation |
+| `test/errors_logger_test.goose` | Error kinds, 429 parsing, retry waits, logger |
+| `test/types_test.goose` | Chat ids, options, commands, media helpers |
+| `test/keyboard_test.goose` | Inline and reply keyboard JSON |
+| `test/parse_test.goose` | User, chat, message, update and poll parsing |
+| `test/mock_client_test.goose` | Full client flow against the mock transport |
+| `test/retry_test.goose` | 429 and 502 retry, no-retry permanent errors |
+| `test/http_mock_test.goose` | Real HTTP transport against a local mock server |
+
+Run each test with `goose run test/<name>_test.goose` from the project
+root; a silent exit with status 0 is a pass. The HTTP mock test needs
+its server: start `python3 test/mock_server.py 18741`, then run the
+test with `MOCK_PORT=18741` in the environment. It verifies the plain
+HTTP transport, multipart upload encoding, file download bytes and
+Telegram-style error envelopes end to end, locally.
+
+## Protocol notes
+
+- Bot API calls are HTTPS POSTs to
+  `https://api.telegram.org/bot<token>/<method>` with a JSON body,
+  or multipart form data for uploads. Responses use the standard
+  envelope with `ok`, `result`, `error_code`, `description` and
+  `parameters`.
+- The transport (`transport/http.goose`) is a small HTTP/1.1 client
+  over OpenSSL BIO with SNI and certificate verification, socket
+  timeouts, chunked and content-length bodies, GET redirects for file
+  downloads, and HTTP proxy CONNECT support from the environment.
+- Long polling holds the request open for the poll timeout; the
+  client extends the socket timeout past the poll window so a quiet
+  period returns an empty list instead of a transport error.
+- File downloads go through `getFile` first, then the file path URL.
+  The Bot API limits bot downloads to 20 MB, and
+  `download_file_path` (`client/file.goose:21`) enforces that cap
+  while reading.
+- Uploads are read fully into memory before sending. Telegram allows
+  up to 50 MB for bot uploads, so very large files need care on
+  small machines.
+
+## Limitations
+
+- Not live-tested against Telegram yet. The mock and HTTP mock tests
+  prove the client logic and wire format locally; the first run with
+  a real token still needs verification.
+- Bot API only: no MTProto, no user accounts, no reading chats the
+  bot is not in.
+- Payments, games, stories, business connections, forum topics,
+  sticker set management and giveaway or boost updates are not
+  implemented yet. Unknown update kinds are recognized by name only.
+- Inline query results cover the article shape; other result types
+  can be sent as raw JSON through `answer_inline_query` callers that
+  build their own result list.
+- Media groups accept file ids and URLs only, not fresh uploads
+  through `attach://` references.
+- A replied-to message is exposed as its message id, not a nested
+  full message. Profile photos are flattened across size sets.
+- Menu buttons are raw JSON in both directions.
+- Calls are blocking and the mock queue is a single global queue, so
+  one process should drive one bot at a time, or serialize calls.
+- Socket timeout constants target Linux; other platforms are
+  untested.
+
+## Security notes
+
+- Keep the token in the environment, never in source or logs.
+  `bot_masked_token` exists for the rare log line that needs to
+  identify which bot is running.
+- The file download URL contains the token. Treat
+  `file_download_url` output as a secret and prefer
+  `download_file_to`, which never exposes it.
+- Always set a webhook secret and compare the
+  `X-Telegram-Bot-Api-Secret-Token` header with
+  `webhook_secret_matches` before trusting a webhook body.
+- Error descriptions come from Telegram and are safe to log, but
+  request bodies can contain user text; the logger never prints
+  bodies.
+
+## Development
+
+- Format with `goose format .` and verify with
+  `goose format --check .`.
+- Type-check everything with `goose check goosegram.goose`, then each
+  file in `examples/` and `test/`. The bar is zero warnings.
+- Run the tests listed above, including the HTTP mock pair.
+- New code goes in a new file per topic, under 1000 lines, without
+  code comments, matching the goose-wa conventions. Update this
+  README's line references and `CHANGELOG.md` with every change.
