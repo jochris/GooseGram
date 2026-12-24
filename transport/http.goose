@@ -36,13 +36,25 @@ extern "ssl" {
 extern "ssl" {
     fn gg_setsockopt(fd: i32, level: i32, name: i32, value: u8&,
                      length: i32) -> i32 = "setsockopt";
+    fn gg_poll(fds: u8&, count: u64, timeout: i32) -> i32 = "poll";
 }
 
 struct HttpResponse {
-    status: i64     = 0,
-    error:  TgError = TgError {},
-    body:   u8[>..] = [],
+    status:    i64     = 0,
+    error:     TgError = TgError {},
+    ambiguous: bool    = false,
+    reused:    bool    = false,
+    body:      u8[>..] = [],
 }
+
+let HTTP_POOL_IDLE_MS: i64 = 50000;
+
+var pool_connection: HttpConnection = HttpConnection {};
+var pool_host:       u8[>..]        = [];
+var pool_port:       i64            = 0;
+var pool_tls:        bool           = false;
+var pool_active:     bool           = false;
+var pool_idle_since: i64            = 0;
 
 root struct HttpConnection {
     bio:   u64     = 0,
@@ -72,6 +84,55 @@ fn http_close(connection: HttpConnection&) {
     }
 }
 
+fn http_pool_drop() {
+    http_close(pool_connection);
+    pool_active = false;
+    pool_host = [];
+    pool_port = 0;
+    pool_idle_since = 0;
+}
+
+fn http_pool_keep(host: u8[:], port: i64, use_tls: bool) {
+    pool_host = [];
+    pool_host.append(host);
+    pool_port = port;
+    pool_tls = use_tls;
+    pool_active = true;
+    pool_idle_since = time_ns() / 1000000;
+}
+
+fn http_connection_alive(connection: HttpConnection&) -> bool {
+    let fd = gg_BIO_ctrl(connection.bio, 105, 0, 0);
+    if fd < 0 { return false; }
+    var pollfd: u8[8] = [0; 8];
+    for i in 4 {
+        pollfd[i] = ((fd >> (8 * i)) & 0xff) as! u8;
+    }
+    pollfd[4] = 1;
+    if gg_poll(pollfd[0], 1, 0) != 1 { return true; }
+    return pollfd[6] == 0 && pollfd[7] == 0;
+}
+
+fn http_pool_acquire(host: u8[:], port: i64, use_tls: bool,
+                     timeout_ms: i64) -> bool, bool {
+    if pool_active {
+        let idle_ms = time_ns() / 1000000 - pool_idle_since;
+        if pool_host == host && pool_port == port &&
+           pool_tls == use_tls && idle_ms <= HTTP_POOL_IDLE_MS &&
+           http_connection_alive(pool_connection) {
+            http_set_timeouts(pool_connection.bio, timeout_ms);
+            return true, true;
+        }
+        http_pool_drop();
+    }
+    if !http_connect(pool_connection, host, port, use_tls,
+                     timeout_ms) {
+        return false, false;
+    }
+    http_pool_keep(host, port, use_tls);
+    return true, false;
+}
+
 fn http_set_timeouts(bio: u64, timeout_ms: i64) {
     let fd = gg_BIO_ctrl(bio, 105, 0, 0);
     if fd < 0 || timeout_ms <= 0 { return; }
@@ -84,6 +145,9 @@ fn http_set_timeouts(bio: u64, timeout_ms: i64) {
     }
     gg_setsockopt(fd as! i32, 1, 20, timeval[0], 16);
     gg_setsockopt(fd as! i32, 1, 21, timeval[0], 16);
+    var one: u8[4] = [1, 0, 0, 0];
+    gg_setsockopt(fd as! i32, 6, 1, one[0], 4);
+    gg_setsockopt(fd as! i32, 6, 12, one[0], 4);
 }
 
 fn proxy_address() -> u8[>..], u8[>..], bool {
@@ -130,20 +194,20 @@ fn proxy_address() -> u8[>..], u8[>..], bool {
     return host, credentials, true;
 }
 
-fn http_bio_write_all(bio: u64, data: const u8[:]) -> bool {
+fn http_bio_write_all(bio: u64, data: const u8[:]) -> i64 {
     var sent: i64 = 0;
     while sent < data.len {
         var chunk: u8[>..] = [];
         chunk.append(data[sent..]);
         let written = gg_BIO_write(bio, chunk[0], chunk.len as! i32);
-        if written <= 0 { return false; }
+        if written <= 0 { return sent; }
         sent += written;
     }
-    return true;
+    return sent;
 }
 
 fn http_write_all(connection: HttpConnection&,
-                  data: const u8[:]) -> bool {
+                  data: const u8[:]) -> i64 {
     if connection.ssl == 0 {
         return http_bio_write_all(connection.bio, data);
     }
@@ -153,13 +217,18 @@ fn http_write_all(connection: HttpConnection&,
         chunk.append(data[sent..]);
         let written =
             gg_SSL_write(connection.ssl, chunk[0], chunk.len as! i32);
-        if written <= 0 { return false; }
+        if written <= 0 { return sent; }
         sent += written;
     }
-    return true;
+    return sent;
 }
 
 fn http_read_chunk(connection: HttpConnection&, buffer: u8[:]) -> i64 {
+    let fd = gg_BIO_ctrl(connection.bio, 105, 0, 0);
+    if fd >= 0 {
+        var one: u8[4] = [1, 0, 0, 0];
+        gg_setsockopt(fd as! i32, 6, 12, one[0], 4);
+    }
     if connection.ssl != 0 {
         return gg_SSL_read(connection.ssl, buffer[0],
                            buffer.len as! i32);
@@ -212,7 +281,8 @@ fn http_connect(connection: HttpConnection&, host: u8[:], port: i64,
             request.append("\r\n");
         }
         request.append("\r\n");
-        if !http_bio_write_all(connection.bio, request) {
+        if http_bio_write_all(connection.bio,
+                              request) < request.len {
             http_set_error(connection, "proxy CONNECT write failed");
             http_close(connection);
             return false;
@@ -310,6 +380,57 @@ fn http_parse_status(headers: u8[:]) -> i64, bool {
     return parse_int(headers[space + 1..space + 4]);
 }
 
+fn http_chunked_consumed(data: u8[:]) -> i64 {
+    var cursor: i64 = 0;
+    loop {
+        var line_end = cursor;
+        while line_end + 1 < data.len &&
+              !(data[line_end] == '\r' && data[line_end + 1] == '\n') {
+            line_end += 1;
+        }
+        if line_end + 1 >= data.len { return 0; }
+        var size:   i64 = 0;
+        var digits: i64 = 0;
+        for i in cursor..line_end {
+            let byte = data[i];
+            if byte == ';' { break; }
+            var digit: i64 = -1;
+            if byte >= '0' && byte <= '9' { digit = byte - '0'; }
+            if byte >= 'a' && byte <= 'f' { digit = byte - 'a' + 10; }
+            if byte >= 'A' && byte <= 'F' { digit = byte - 'A' + 10; }
+            if digit < 0 { return -1; }
+            size = size * 16 + digit;
+            digits += 1;
+            if size > MAX_RESPONSE_BYTES { return -1; }
+        }
+        if digits == 0 { return -1; }
+        cursor = line_end + 2;
+        if size == 0 {
+            if cursor + 2 <= data.len &&
+               data[cursor] == '\r' && data[cursor + 1] == '\n' {
+                return cursor + 2;
+            }
+            var trailer_end = cursor;
+            while trailer_end + 3 < data.len {
+                if data[trailer_end] == '\r' &&
+                   data[trailer_end + 1] == '\n' &&
+                   data[trailer_end + 2] == '\r' &&
+                   data[trailer_end + 3] == '\n' {
+                    return trailer_end + 4;
+                }
+                trailer_end += 1;
+            }
+            return 0;
+        }
+        if cursor + size + 2 > data.len { return 0; }
+        cursor += size;
+        if data[cursor] != '\r' || data[cursor + 1] != '\n' {
+            return -1;
+        }
+        cursor += 2;
+    }
+}
+
 fn http_decode_chunked(data: u8[:]) -> u8[>..], bool {
     var out:    u8[>..] = [];
     var cursor: i64     = 0;
@@ -347,24 +468,58 @@ fn http_decode_chunked(data: u8[:]) -> u8[>..], bool {
     }
 }
 
+fn http_response_state(raw: u8[:]) -> i64 {
+    let header_end = find(raw, "\r\n\r\n");
+    if header_end < 0 { return 0; }
+    let headers = raw[..header_end];
+    let status, status_ok = http_parse_status(headers);
+    if !status_ok { return 2; }
+    if status == 204 || status == 304 { return 1; }
+    let payload_len = raw.len - header_end - 4;
+    let encoding, encoding_ok =
+        http_header_value(headers, "transfer-encoding");
+    if encoding_ok && find(encoding, "chunked") >= 0 {
+        let consumed = http_chunked_consumed(raw[header_end + 4..]);
+        if consumed < 0 { return 2; }
+        if consumed == 0 { return 0; }
+        if consumed < payload_len { return 2; }
+        return 1;
+    }
+    let length_text, length_ok =
+        http_header_value(headers, "content-length");
+    if length_ok {
+        let length, parsed_ok = parse_int(length_text);
+        if !parsed_ok || length < 0 { return 2; }
+        if payload_len < length { return 0; }
+        if payload_len > length { return 2; }
+        return 1;
+    }
+    return 3;
+}
+
+fn http_response_reusable(headers: u8[:]) -> bool {
+    let connection, connection_ok =
+        http_header_value(headers, "connection");
+    var lowered: u8[>..] = [];
+    for i in connection.len {
+        var byte = connection[i];
+        if byte >= 'A' && byte <= 'Z' { byte += 32; }
+        lowered.push(byte);
+    }
+    if connection_ok && find(lowered, "close") >= 0 {
+        return false;
+    }
+    if starts_with(headers, "HTTP/1.0") &&
+       !(connection_ok && find(lowered, "keep-alive") >= 0) {
+        return false;
+    }
+    return true;
+}
+
 fn http_request_once(host: u8[:], port: i64, use_tls: bool,
                      method: u8[:], path: u8[:],
                      body:   const u8[:], content_type: u8[:],
                      timeout_ms: i64) -> HttpResponse {
-    var response = HttpResponse {};
-    var connection = HttpConnection {};
-    let started_ms = time_ns() / 1000000;
-    if !http_connect(connection, host, port, use_tls, timeout_ms) {
-        let elapsed = time_ns() / 1000000 - started_ms;
-        if timeout_ms > 0 && elapsed >= timeout_ms {
-            response.error = tg_error(ErrorKind.Timeout,
-                                      connection.error);
-        } else {
-            response.error = tg_error(ErrorKind.Transport,
-                                      connection.error);
-        }
-        return response;
-    }
     var request: u8[>..] = [];
     request.append(method);
     request.push(' ');
@@ -389,108 +544,181 @@ fn http_request_once(host: u8[:], port: i64, use_tls: bool,
         request.append(content_type);
         request.append("\r\n");
     }
-    request.append("Connection: close\r\n\r\n");
-    if !http_write_all(connection, request) ||
-       (body.len > 0 && !http_write_all(connection, body)) {
-        http_close(connection);
-        let elapsed = time_ns() / 1000000 - started_ms;
-        if timeout_ms > 0 && elapsed >= timeout_ms {
-            response.error = tg_error(ErrorKind.Timeout,
-                                      "HTTP write timed out");
-        } else {
-            response.error = tg_error(ErrorKind.Transport,
-                                      "HTTP write failed");
-        }
-        return response;
-    }
-    var raw: u8[>..] = [];
-    var read_failed = false;
-    loop {
-        var buffer: u8[16384] = [0; 16384];
-        let read = http_read_chunk(connection, buffer);
-        if read <= 0 {
-            if raw.len == 0 { read_failed = true; }
-            break;
-        }
-        raw.append(buffer[..read]);
-        if raw.len > MAX_RESPONSE_BYTES + 65536 {
-            http_close(connection);
-            response.error = tg_error(ErrorKind.Protocol,
-                                      "HTTP response too large");
+    request.append("Connection: keep-alive\r\n\r\n");
+
+    for attempt in 2 {
+        var response = HttpResponse {};
+        let started_ms = time_ns() / 1000000;
+        let acquired, reused = http_pool_acquire(
+            host, port, use_tls, timeout_ms);
+        response.reused = reused;
+        if !acquired {
+            let elapsed = time_ns() / 1000000 - started_ms;
+            if timeout_ms > 0 && elapsed >= timeout_ms {
+                response.error = tg_error(ErrorKind.Timeout,
+                                          pool_connection.error);
+            } else {
+                response.error = tg_error(ErrorKind.Transport,
+                                          pool_connection.error);
+            }
+            http_pool_drop();
             return response;
         }
-        let elapsed = time_ns() / 1000000 - started_ms;
-        if timeout_ms > 0 && elapsed > timeout_ms &&
-           find(raw, "\r\n\r\n") < 0 {
-            http_close(connection);
+        var written = http_write_all(pool_connection, request);
+        if written == request.len && body.len > 0 {
+            written += http_write_all(pool_connection, body);
+        }
+        let total = request.len + body.len;
+        if written < total {
+            http_pool_drop();
+            if written == 0 && reused && attempt == 0 {
+                continue;
+            }
+            response.ambiguous = written > 0;
+            let elapsed = time_ns() / 1000000 - started_ms;
+            if timeout_ms > 0 && elapsed >= timeout_ms {
+                response.error = tg_error(ErrorKind.Timeout,
+                                          "HTTP write timed out");
+            } else {
+                response.error = tg_error(ErrorKind.Transport,
+                                          "HTTP write failed");
+            }
+            return response;
+        }
+        var raw:   u8[>..] = [];
+        var state: i64     = 0;
+        var read_failed = false;
+        var timed_out = false;
+        loop {
+            state = http_response_state(raw);
+            if state == 1 || state == 2 { break; }
+            var buffer: u8[16384] = [0; 16384];
+            let read = http_read_chunk(pool_connection, buffer);
+            if read <= 0 {
+                if state != 3 { read_failed = true; }
+                break;
+            }
+            raw.append(buffer[..read]);
+            if raw.len > MAX_RESPONSE_BYTES + 65536 {
+                http_pool_drop();
+                response.ambiguous = true;
+                response.error = tg_error(ErrorKind.Protocol,
+                                          "HTTP response too large");
+                return response;
+            }
+            let elapsed = time_ns() / 1000000 - started_ms;
+            if timeout_ms > 0 && elapsed > timeout_ms &&
+               http_response_state(raw) != 1 {
+                timed_out = true;
+                break;
+            }
+        }
+        if timed_out {
+            http_pool_drop();
+            response.ambiguous = true;
             response.error = tg_error(ErrorKind.Timeout,
                                       "HTTP read timed out");
             return response;
         }
-    }
-    http_close(connection);
-    if read_failed {
-        let elapsed = time_ns() / 1000000 - started_ms;
-        if timeout_ms > 0 && elapsed >= timeout_ms {
-            response.error = tg_error(ErrorKind.Timeout,
-                                      "HTTP read timed out");
-        } else {
-            response.error = tg_error(ErrorKind.Transport,
-                                      "HTTP read failed");
-        }
-        return response;
-    }
-    let header_end = find(raw, "\r\n\r\n");
-    if header_end < 0 {
-        response.error = tg_error(ErrorKind.Protocol,
-                                  "HTTP response has no headers");
-        return response;
-    }
-    let headers = raw[..header_end];
-    let status, status_ok = http_parse_status(headers);
-    if !status_ok {
-        response.error = tg_error(ErrorKind.Protocol,
-                                  "HTTP response has no status");
-        return response;
-    }
-    response.status = status;
-    var payload: u8[>..] = [];
-    payload.append(raw[header_end + 4..]);
-    let encoding, encoding_ok =
-        http_header_value(headers, "transfer-encoding");
-    if encoding_ok && find(encoding, "chunked") >= 0 {
-        let decoded, decoded_ok = http_decode_chunked(payload);
-        if !decoded_ok {
-            response.error = tg_error(
-                ErrorKind.Protocol, "HTTP chunked body is invalid");
+        if read_failed {
+            http_pool_drop();
+            if raw.len == 0 && reused && method == "GET" &&
+               attempt == 0 {
+                continue;
+            }
+            response.ambiguous = true;
+            let elapsed = time_ns() / 1000000 - started_ms;
+            if timeout_ms > 0 && elapsed >= timeout_ms {
+                response.error = tg_error(ErrorKind.Timeout,
+                                          "HTTP read timed out");
+            } else {
+                response.error = tg_error(ErrorKind.Transport,
+                                          "HTTP read failed");
+            }
             return response;
         }
-        response.body = copy(decoded);
-        return response;
-    }
-    let length_text, length_ok =
-        http_header_value(headers, "content-length");
-    if length_ok {
-        let length, parsed_ok = parse_int(length_text);
-        if !parsed_ok || length < 0 || length > payload.len {
+        let header_end = find(raw, "\r\n\r\n");
+        if header_end < 0 {
+            http_pool_drop();
+            response.ambiguous = true;
             response.error = tg_error(ErrorKind.Protocol,
-                                      "HTTP body is truncated");
+                                      "HTTP response has no headers");
             return response;
         }
-        response.body.append(payload[..length]);
+        let headers = raw[..header_end];
+        let status, status_ok = http_parse_status(headers);
+        if !status_ok {
+            http_pool_drop();
+            response.ambiguous = true;
+            response.error = tg_error(ErrorKind.Protocol,
+                                      "HTTP response has no status");
+            return response;
+        }
+        response.status = status;
+        var payload: u8[>..] = [];
+        payload.append(raw[header_end + 4..]);
+        let keep = state == 1 && http_response_reusable(headers);
+        let encoding, encoding_ok =
+            http_header_value(headers, "transfer-encoding");
+        if encoding_ok && find(encoding, "chunked") >= 0 {
+            let decoded, decoded_ok = http_decode_chunked(payload);
+            if !decoded_ok {
+                http_pool_drop();
+                response.ambiguous = true;
+                response.error = tg_error(
+                    ErrorKind.Protocol,
+                    "HTTP chunked body is invalid");
+                return response;
+            }
+            response.body = copy(decoded);
+        } else {
+            let length_text, length_ok =
+                http_header_value(headers, "content-length");
+            if length_ok {
+                let length, parsed_ok = parse_int(length_text);
+                if !parsed_ok || length < 0 ||
+                   length > payload.len {
+                    http_pool_drop();
+                    response.ambiguous = true;
+                    response.error = tg_error(
+                        ErrorKind.Protocol,
+                        "HTTP body is truncated");
+                    return response;
+                }
+                response.body.append(payload[..length]);
+            } else {
+                response.body = copy(payload);
+                if status == 301 || status == 302 || status == 303 ||
+                   status == 307 || status == 308 {
+                    let location, location_ok =
+                        http_header_value(headers, "location");
+                    if location_ok {
+                        response.body = [];
+                        response.body.append(location);
+                    }
+                }
+            }
+        }
+        if status == 301 || status == 302 || status == 303 ||
+           status == 307 || status == 308 {
+            let location, location_ok =
+                http_header_value(headers, "location");
+            if location_ok {
+                response.body = [];
+                response.body.append(location);
+            }
+        }
+        if keep {
+            http_pool_keep(host, port, use_tls);
+        } else {
+            http_pool_drop();
+        }
         return response;
     }
-    response.body = copy(payload);
-    if status == 301 || status == 302 || status == 303 ||
-       status == 307 || status == 308 {
-        let location, location_ok =
-            http_header_value(headers, "location");
-        if location_ok {
-            response.body = [];
-            response.body.append(location);
-        }
-    }
-    return response;
+    var failed = HttpResponse {};
+    failed.error = tg_error(ErrorKind.Transport,
+                            "HTTP request failed");
+    return failed;
 }
 
 fn http_parse_redirect(location: u8[:], host: u8[:], port: i64,

@@ -7,6 +7,27 @@ versioning.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24
+
+### Changed
+
+- The HTTP transport now reuses one keep-alive connection per host
+  for sequential calls, so long polling and the reply that follows
+  it share a single TCP and TLS handshake instead of paying both on
+  every Bot API call. Responses are framed by content length or
+  chunked encoding, pooled connections idle for over 50 seconds or
+  closed by the server are detected before writing and replaced,
+  and sockets use TCP_NODELAY with quick acknowledgements.
+- A request that was written but received no complete response is
+  no longer retried automatically, so reconnect and retry logic
+  cannot duplicate a non-idempotent send. Requests that provably
+  never left the client, and idempotent downloads, still reconnect
+  and retry as before.
+- `logOut` and `close` now also drop the pooled connection.
+- Added a keep-alive HTTP mock test covering connection reuse,
+  chunked responses, and reconnect after a server close, plus a
+  sequential-request benchmark against the local mock server.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

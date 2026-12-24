@@ -9,7 +9,7 @@ webhooks, messages and media, inline and reply keyboards, callback
 answers, group administration, file downloads, and structured Telegram
 errors with automatic retry, including 429 `retry_after` handling.
 
-Status: **version 1.0.0**. The client, parsers, retry logic and
+Status: **version 1.0.1**. The client, parsers, retry logic and
 HTTP transport are covered by unit tests, an in-process mock transport
 and a local HTTP mock server. It has **not** been live-tested against
 Telegram yet, so treat the first live run with a real bot token as a
@@ -40,6 +40,7 @@ or MTProto; a bot token from BotFather is enough.
 | Configurable host, port, TLS, timeout, retries and poll timeout | Unit-tested |
 | Structured Telegram errors with 429 `retry_after` and `migrate_to_chat_id` | Unit-tested |
 | Automatic retry with exponential backoff for transient failures | Mock-tested |
+| Keep-alive connection reuse with safe reconnect | HTTP mock-tested |
 | `getMe`, `logOut`, `close` | Mock-tested |
 | Long polling `getUpdates` with offset tracking | Mock-tested |
 | Webhook set, delete and info, plus secret comparison | Mock-tested |
@@ -154,7 +155,7 @@ Kinds cover invalid argument, unauthorized, forbidden, not found,
 conflict, rate limited, server, transport, timeout, protocol and
 unknown; `error_kind_from_code` (`errors.goose:50`) maps HTTP codes
 to kinds. The response envelope parser is `parse_envelope`
-(`api/json_util.goose:273`).
+(`api/json_util.goose:274`).
 
 Calls retry automatically when the error is retryable
 (`error_is_retryable`, `errors.goose:62`): rate limited, server,
@@ -162,7 +163,7 @@ transport and timeout failures retry with exponential backoff, and a
 429 waits at least `retry_after` seconds, capped by the configured
 maximum wait. The wait calculation is `retry_wait_ms`
 (`errors.goose:127`) and the retry loop is `call_with_retry`
-(`client/call.goose:42`). Permanent errors such as 401, 403 and 404
+(`client/call.goose:43`). Permanent errors such as 401, 403 and 404
 return immediately. Set `max_retries` to 0 to disable retrying and
 handle 429 yourself.
 
@@ -294,10 +295,10 @@ practice, but a very long description or bio can be cut.
 ### Bot identity and settings
 
 - `get_me` (`client/bot.goose:3`), `log_out`
-  (`client/bot.goose:18`), `close_bot` (`client/bot.goose:22`).
-- `set_my_commands` (`client/bot.goose:26`), `delete_my_commands`,
+  (`client/bot.goose:18`), `close_bot` (`client/bot.goose:24`).
+- `set_my_commands` (`client/bot.goose:30`), `delete_my_commands`,
   `get_my_commands`, with scope builders `command_scope_default`
-  through `command_scope_chat_member` (`client/bot.goose:77`).
+  through `command_scope_chat_member` (`client/bot.goose:112`).
 - `set_my_name`, `get_my_name`, `set_my_description`,
   `get_my_description`, `set_my_short_description`,
   `get_my_short_description` in `client/bot.goose`.
@@ -447,6 +448,7 @@ development but are not run against Telegram by the test suite.
 | `test/mock_client_test.goose` | Full client flow against the mock transport |
 | `test/retry_test.goose` | 429 and 502 retry, no-retry permanent errors |
 | `test/http_mock_test.goose` | Real HTTP transport against a local mock server |
+| `test/keepalive_test.goose` | Connection reuse, chunked body, reconnect after close |
 
 Run each test with `goose run test/<name>_test.goose` from the project
 root; a silent exit with status 0 is a pass. The HTTP mock test needs
@@ -466,6 +468,14 @@ Telegram-style error envelopes end to end, locally.
   over OpenSSL BIO with SNI and certificate verification, socket
   timeouts, chunked and content-length bodies, GET redirects for file
   downloads, and HTTP proxy CONNECT support from the environment.
+- Sequential calls to the same host reuse one keep-alive connection
+  (`http_pool_acquire`, `transport/http.goose:116`), so long polling
+  and the reply that follows it share a single TLS handshake. A
+  pooled connection that the server closed while idle is detected
+  before anything is written and replaced transparently; a request
+  that was already written but got no complete response is never
+  retried automatically, so a send cannot be duplicated by the
+  reconnect logic.
 - Long polling holds the request open for the poll timeout; the
   client extends the socket timeout past the poll window so a quiet
   period returns an empty list instead of a transport error.

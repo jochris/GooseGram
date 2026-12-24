@@ -16,11 +16,15 @@ fn get_me(bot: Bot&) -> User, TgError {
 }
 
 fn log_out(bot: Bot&) -> bool, TgError {
-    return call_bool(bot, "logOut", "{}");
+    let value, error = call_bool(bot, "logOut", "{}");
+    http_pool_drop();
+    return value, error;
 }
 
 fn close_bot(bot: Bot&) -> bool, TgError {
-    return call_bool(bot, "close", "{}");
+    let value, error = call_bool(bot, "close", "{}");
+    http_pool_drop();
+    return value, error;
 }
 
 fn set_my_commands(bot: Bot&, commands: BotCommand[:],

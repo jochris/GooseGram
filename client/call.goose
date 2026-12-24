@@ -26,6 +26,7 @@ fn call_attempt(bot: Bot&, method: u8[:], body: const u8[:],
         if !error_is_none(response.error) {
             var failed = ApiResult {};
             failed.error = response.error;
+            failed.no_retry = response.ambiguous;
             return failed;
         }
         status = response.status;
@@ -56,6 +57,7 @@ fn call_with_retry(bot: Bot&, method: u8[:], body: const u8[:],
             return result;
         }
         let can_retry = error_is_retryable(result.error) &&
+                        !result.no_retry &&
                         attempt < bot.options.max_retries;
         if !can_retry {
             bot_set_error(bot, result.error);

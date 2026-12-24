@@ -265,9 +265,10 @@ fn json_member_raw(text: u8[:], wanted_key: u8[:]) -> u8[>..], bool {
 }
 
 struct ApiResult {
-    ok:     bool    = false,
-    error:  TgError = TgError {},
-    result: u8[>..] = [],
+    ok:       bool    = false,
+    error:    TgError = TgError {},
+    no_retry: bool    = false,
+    result:   u8[>..] = [],
 }
 
 fn parse_envelope(body: u8[:]) -> ApiResult {
