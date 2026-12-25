@@ -83,6 +83,62 @@ enum MessageKind {
     Unknown,
 }
 
+let MAX_REPLY_DEPTH: i64 = 4;
+
+struct ReplyMessage {
+    message_id:              i64        = 0,
+    message_thread_id:       i64        = 0,
+    date:                    i64        = 0,
+    edit_date:               i64        = 0,
+    chat:                    Chat       = Chat {},
+    from:                    User       = User {},
+    has_from:                bool       = false,
+    sender_chat:             Chat       = Chat {},
+    has_sender_chat:         bool       = false,
+    sender_business_bot:     User       = User {},
+    has_sender_business_bot: bool       = false,
+    business_connection_id:  u8[..128]  = "",
+    author_signature:        u8[..128]  = "",
+    forward_origin_type:     u8[..32]   = "",
+    forward_date:            i64        = 0,
+    is_automatic_forward:    bool       = false,
+    is_from_offline:         bool       = false,
+    reply_to_message_id:     i64        = 0,
+    has_reply_to:            bool       = false,
+    via_bot:                 User       = User {},
+    has_via_bot:             bool       = false,
+    media_group_id:          u8[..64]   = "",
+    text:                    u8[..4096] = "",
+    caption:                 u8[..1024] = "",
+    photo:                   PhotoSize  = PhotoSize {},
+    photo_count:             i64        = 0,
+    audio:                   Audio      = Audio {},
+    has_audio:               bool       = false,
+    document:                Document   = Document {},
+    has_document:            bool       = false,
+    video:                   Video      = Video {},
+    has_video:               bool       = false,
+    animation:               Animation  = Animation {},
+    has_animation:           bool       = false,
+    voice:                   Voice      = Voice {},
+    has_voice:               bool       = false,
+    video_note:              VideoNote  = VideoNote {},
+    has_video_note:          bool       = false,
+    sticker:                 Sticker    = Sticker {},
+    has_sticker:             bool       = false,
+    contact:                 Contact    = Contact {},
+    has_contact:             bool       = false,
+    location:                Location   = Location {},
+    has_location:            bool       = false,
+    venue:                   Venue      = Venue {},
+    has_venue:               bool       = false,
+    poll:                    Poll       = Poll {},
+    has_poll:                bool       = false,
+    dice:                    Dice       = Dice {},
+    has_dice:                bool       = false,
+    has_inline_keyboard:     bool       = false,
+}
+
 struct Message {
     message_id:              i64                 = 0,
     message_thread_id:       i64                 = 0,
@@ -99,6 +155,13 @@ struct Message {
     is_automatic_forward:    bool                = false,
     reply_to_message_id:     i64                 = 0,
     has_reply_to:            bool                = false,
+    reply_chain:             ReplyMessage[..4]   = [ReplyMessage {}; 4],
+    reply_count:             i64                 = 0,
+    reply_truncated:         bool                = false,
+    business_connection_id:  u8[..128]           = "",
+    sender_business_bot:     User                = User {},
+    has_sender_business_bot: bool                = false,
+    is_from_offline:         bool                = false,
     via_bot:                 User                = User {},
     has_via_bot:             bool                = false,
     media_group_id:          u8[..64]            = "",
@@ -192,6 +255,31 @@ fn message_kind_name(kind: MessageKind) -> u8[:] {
         Service => "service",
         _ => "unknown",
     };
+}
+
+fn message_reply(message: Message&) -> ReplyMessage, bool {
+    if message.reply_count > 0 {
+        return message.reply_chain[0], true;
+    }
+    return ReplyMessage {}, false;
+}
+
+fn reply_message_kind(reply: ReplyMessage&) -> MessageKind {
+    if reply.text.len > 0 { return MessageKind.Text; }
+    if reply.photo_count > 0 { return MessageKind.Photo; }
+    if reply.has_animation { return MessageKind.Animation; }
+    if reply.has_video { return MessageKind.Video; }
+    if reply.has_audio { return MessageKind.Audio; }
+    if reply.has_voice { return MessageKind.Voice; }
+    if reply.has_document { return MessageKind.Document; }
+    if reply.has_sticker { return MessageKind.Sticker; }
+    if reply.has_video_note { return MessageKind.VideoNote; }
+    if reply.has_contact { return MessageKind.Contact; }
+    if reply.has_location { return MessageKind.Location; }
+    if reply.has_venue { return MessageKind.Venue; }
+    if reply.has_poll { return MessageKind.Poll; }
+    if reply.has_dice { return MessageKind.Dice; }
+    return MessageKind.Unknown;
 }
 
 fn message_command(message: Message&) -> u8[>..], u8[>..], bool {

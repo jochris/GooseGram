@@ -35,49 +35,6 @@ fn answer_callback_alert(bot: Bot&, callback_query_id: u8[:],
     return answer_callback_query(bot, callback_query_id, options);
 }
 
-struct InlineQueryResult {
-    kind:          u8[..32]   = "article",
-    id:            u8[..64]   = "",
-    title:         u8[..256]  = "",
-    description:   u8[..512]  = "",
-    message_text:  u8[..4096] = "",
-    parse_mode:    u8[..16]   = "",
-    url:           u8[..512]  = "",
-    thumbnail_url: u8[..512]  = "",
-    reply_markup:  u8[..8192] = "",
-}
-
-fn inline_article(id: u8[:], title: u8[:], message_text: u8[:],
-                  description: u8[:] = "") -> InlineQueryResult {
-    var result = InlineQueryResult {};
-    result.kind = "article";
-    result.id = trunc_str(id, 64);
-    result.title = trunc_str(title, 256);
-    result.message_text = trunc_str(message_text, 4096);
-    result.description = trunc_str(description, 512);
-    return result;
-}
-
-fn inline_result_json(out: u8[>..]&, result: InlineQueryResult) {
-    var params = params_new();
-    param_str(params, "type", result.kind);
-    param_str(params, "id", result.id);
-    param_str_if(params, "title", result.title);
-    param_str_if(params, "description", result.description);
-    param_str_if(params, "url", result.url);
-    param_str_if(params, "thumbnail_url", result.thumbnail_url);
-    if result.message_text.len > 0 {
-        var content = params_new();
-        param_str(content, "message_text", result.message_text);
-        param_str_if(content, "parse_mode", result.parse_mode);
-        let content_json = params_finish(content);
-        param_raw(params, "input_message_content", content_json);
-    }
-    param_raw_if(params, "reply_markup", result.reply_markup);
-    let encoded = params_finish(params);
-    out.append(encoded);
-}
-
 struct AnswerInlineOptions {
     cache_time:             i64       = 0,
     is_personal:            bool      = false,
@@ -91,6 +48,30 @@ fn answer_inline_query(bot: Bot&, inline_query_id: u8[:],
                        options: AnswerInlineOptions =
                            AnswerInlineOptions {})
     -> bool, TgError {
+    if results.len > 50 {
+        let failed = tg_error(ErrorKind.InvalidArgument,
+                              "inline query allows at most 50 results");
+        bot_set_error(bot, failed);
+        return false, failed;
+    }
+    for i in results.len {
+        if !inline_result_is_valid(results[i]) {
+            let failed = tg_error(
+                ErrorKind.InvalidArgument,
+                "inline result is missing required fields");
+            bot_set_error(bot, failed);
+            return false, failed;
+        }
+        for j in i {
+            if results[j].id == results[i].id {
+                let failed = tg_error(
+                    ErrorKind.InvalidArgument,
+                    "inline result ids must be unique");
+                bot_set_error(bot, failed);
+                return false, failed;
+            }
+        }
+    }
     var list: u8[>..] = [];
     list.append("[");
     for i in results.len {

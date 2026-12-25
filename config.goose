@@ -1,10 +1,10 @@
 namespace goosegram;
 
 let GOOSEGRAM_NAME = "GooseGram";
-let GOOSEGRAM_VERSION = "1.0.1";
+let GOOSEGRAM_VERSION = "1.1.0";
 let GOOSEGRAM_VERSION_MAJOR: i64 = 1;
-let GOOSEGRAM_VERSION_MINOR: i64 = 0;
-let GOOSEGRAM_VERSION_PATCH: i64 = 1;
+let GOOSEGRAM_VERSION_MINOR: i64 = 1;
+let GOOSEGRAM_VERSION_PATCH: i64 = 0;
 
 let DEFAULT_API_HOST = "api.telegram.org";
 let DEFAULT_API_PORT:          i64 = 443;

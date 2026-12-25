@@ -129,15 +129,107 @@ fn chat_action_name(action: ChatAction) -> u8[:] {
 }
 
 struct InputMedia {
-    kind:               u8[..16]   = "photo",
-    media:              u8[..512]  = "",
-    caption:            u8[..1024] = "",
-    parse_mode:         u8[..16]   = "",
-    has_spoiler:        bool       = false,
-    width:              i64        = 0,
-    height:             i64        = 0,
-    duration:           i64        = 0,
-    supports_streaming: bool       = false,
+    kind:                     u8[..16]   = "photo",
+    media:                    u8[..512]  = "",
+    caption:                  u8[..1024] = "",
+    parse_mode:               u8[..16]   = "",
+    caption_entities:         u8[..8192] = "",
+    show_caption_above_media: bool       = false,
+    has_spoiler:              bool       = false,
+    width:                    i64        = 0,
+    height:                   i64        = 0,
+    duration:                 i64        = 0,
+    supports_streaming:       bool       = false,
+    start_timestamp:          i64        = 0,
+    performer:                u8[..256]  = "",
+    title:                    u8[..256]  = "",
+    thumbnail:                u8[..512]  = "",
+    upload_path:              u8[..512]  = "",
+    upload_filename:          u8[..256]  = "",
+    thumbnail_path:           u8[..512]  = "",
+    has_upload_data:          bool       = false,
+}
+
+struct InputMediaUpload {
+    media:    InputMedia = InputMedia {},
+    filename: u8[..256]  = "",
+    data:     u8[>..]    = [],
+}
+
+fn input_media_upload(media: InputMedia, filename: u8[:],
+                      data: const u8[:]) -> InputMediaUpload {
+    var upload = InputMediaUpload {};
+    upload.media = media;
+    upload.media.has_upload_data = true;
+    upload.filename = trunc_str(filename, 256);
+    upload.data.append(data);
+    return upload;
+}
+
+struct MediaGroupUploads {
+    media:     InputMedia[..10] = [InputMedia {}; 10],
+    filenames: u8[..256][..10]  = [""; 10],
+    starts:    i64[..10]        = [0; 10],
+    lengths:   i64[..10]        = [0; 10],
+    count:     i64              = 0,
+    data:      u8[>..]          = [],
+}
+
+fn media_group_uploads_new() -> MediaGroupUploads {
+    return MediaGroupUploads {};
+}
+
+fn media_group_uploads_add(uploads: MediaGroupUploads&,
+                           media: InputMedia, filename: u8[:],
+                           data: const u8[:]) -> bool {
+    if uploads.count >= 10 { return false; }
+    var item = media;
+    if data.len > 0 { item.has_upload_data = true; }
+    uploads.media[uploads.count] = item;
+    uploads.filenames[uploads.count] = trunc_str(filename, 256);
+    uploads.starts[uploads.count] = uploads.data.len;
+    uploads.lengths[uploads.count] = data.len;
+    uploads.data.append(data);
+    uploads.count += 1;
+    return true;
+}
+
+fn media_group_uploads_add_item(uploads: MediaGroupUploads&,
+                                upload: InputMediaUpload&) -> bool {
+    return media_group_uploads_add(uploads, upload.media,
+                                   upload.filename, upload.data);
+}
+
+fn media_group_uploads_add_photo(uploads: MediaGroupUploads&,
+                                 filename: u8[:],
+                                 data:     const u8[:],
+                                 caption: u8[:] = "") -> bool {
+    return media_group_uploads_add(
+        uploads, input_photo("", caption), filename, data);
+}
+
+fn media_group_uploads_add_video(uploads: MediaGroupUploads&,
+                                 filename: u8[:],
+                                 data:     const u8[:],
+                                 caption: u8[:] = "") -> bool {
+    return media_group_uploads_add(
+        uploads, input_video("", caption), filename, data);
+}
+
+fn media_group_uploads_add_audio(uploads: MediaGroupUploads&,
+                                 filename: u8[:],
+                                 data:     const u8[:],
+                                 caption: u8[:] = "") -> bool {
+    return media_group_uploads_add(
+        uploads, input_audio("", caption), filename, data);
+}
+
+fn media_group_uploads_add_document(uploads: MediaGroupUploads&,
+                                    filename: u8[:],
+                                    data:     const u8[:],
+                                    caption: u8[:] = "") -> bool {
+    return media_group_uploads_add(
+        uploads, input_document("", caption), filename, data);
 }
 
 fn input_photo(media: u8[:], caption: u8[:] = "") -> InputMedia {
@@ -166,6 +258,60 @@ fn input_document(media: u8[:], caption: u8[:] = "") -> InputMedia {
     return item;
 }
 
+fn input_media_file(kind: u8[:], path: u8[:],
+                    caption: u8[:] = "") -> InputMedia {
+    var item = InputMedia {};
+    item.kind = trunc_str(kind, 16);
+    item.upload_path = trunc_str(path, 512);
+    item.caption = trunc_str(caption, 1024);
+    return item;
+}
+
+fn input_photo_file(path: u8[:], caption: u8[:] = "")
+    -> InputMedia {
+    return input_media_file("photo", path, caption);
+}
+
+fn input_video_file(path: u8[:], caption: u8[:] = "")
+    -> InputMedia {
+    return input_media_file("video", path, caption);
+}
+
+fn input_audio_file(path: u8[:], caption: u8[:] = "")
+    -> InputMedia {
+    return input_media_file("audio", path, caption);
+}
+
+fn input_document_file(path: u8[:], caption: u8[:] = "")
+    -> InputMedia {
+    return input_media_file("document", path, caption);
+}
+
+fn input_photo_upload(filename: u8[:], data: const u8[:],
+                      caption: u8[:] = "") -> InputMediaUpload {
+    return input_media_upload(input_photo("", caption), filename,
+                              data);
+}
+
+fn input_video_upload(filename: u8[:], data: const u8[:],
+                      caption: u8[:] = "") -> InputMediaUpload {
+    return input_media_upload(input_video("", caption), filename,
+                              data);
+}
+
+fn input_audio_upload(filename: u8[:], data: const u8[:],
+                      caption: u8[:] = "") -> InputMediaUpload {
+    return input_media_upload(input_audio("", caption), filename,
+                              data);
+}
+
+fn input_document_upload(filename: u8[:], data: const u8[:],
+                         caption: u8[:] = "")
+    -> InputMediaUpload {
+    return input_media_upload(input_document("", caption), filename,
+                              data);
+}
+
 fn input_media_json(out: u8[>..]&, item: InputMedia) {
     out.append("{");
     json::format_key(out, "type");
@@ -173,6 +319,11 @@ fn input_media_json(out: u8[>..]&, item: InputMedia) {
     out.append(",");
     json::format_key(out, "media");
     json::format_string(out, item.media);
+    if item.thumbnail.len > 0 && item.kind != "photo" {
+        out.append(",");
+        json::format_key(out, "thumbnail");
+        json::format_string(out, item.thumbnail);
+    }
     if item.caption.len > 0 {
         out.append(",");
         json::format_key(out, "caption");
@@ -183,30 +334,65 @@ fn input_media_json(out: u8[>..]&, item: InputMedia) {
         json::format_key(out, "parse_mode");
         json::format_string(out, item.parse_mode);
     }
-    if item.has_spoiler {
+    if item.caption_entities.len > 0 {
+        out.append(",");
+        json::format_key(out, "caption_entities");
+        out.append(item.caption_entities);
+    }
+    if item.show_caption_above_media {
+        out.append(",");
+        json::format_key(out, "show_caption_above_media");
+        json::format_bool(out, true);
+    }
+    if item.has_spoiler &&
+       (item.kind == "photo" || item.kind == "video") {
         out.append(",");
         json::format_key(out, "has_spoiler");
         json::format_bool(out, true);
     }
-    if item.width > 0 {
-        out.append(",");
-        json::format_key(out, "width");
-        json::format_int(out, item.width);
+    if item.kind == "video" {
+        if item.width > 0 {
+            out.append(",");
+            json::format_key(out, "width");
+            json::format_int(out, item.width);
+        }
+        if item.height > 0 {
+            out.append(",");
+            json::format_key(out, "height");
+            json::format_int(out, item.height);
+        }
+        if item.duration > 0 {
+            out.append(",");
+            json::format_key(out, "duration");
+            json::format_int(out, item.duration);
+        }
+        if item.supports_streaming {
+            out.append(",");
+            json::format_key(out, "supports_streaming");
+            json::format_bool(out, true);
+        }
+        if item.start_timestamp > 0 {
+            out.append(",");
+            json::format_key(out, "start_timestamp");
+            json::format_int(out, item.start_timestamp);
+        }
     }
-    if item.height > 0 {
-        out.append(",");
-        json::format_key(out, "height");
-        json::format_int(out, item.height);
-    }
-    if item.duration > 0 {
-        out.append(",");
-        json::format_key(out, "duration");
-        json::format_int(out, item.duration);
-    }
-    if item.supports_streaming {
-        out.append(",");
-        json::format_key(out, "supports_streaming");
-        json::format_bool(out, true);
+    if item.kind == "audio" {
+        if item.duration > 0 {
+            out.append(",");
+            json::format_key(out, "duration");
+            json::format_int(out, item.duration);
+        }
+        if item.performer.len > 0 {
+            out.append(",");
+            json::format_key(out, "performer");
+            json::format_string(out, item.performer);
+        }
+        if item.title.len > 0 {
+            out.append(",");
+            json::format_key(out, "title");
+            json::format_string(out, item.title);
+        }
     }
     out.append("}");
 }

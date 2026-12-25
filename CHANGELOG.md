@@ -7,6 +7,45 @@ versioning.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-25
+
+### Added
+
+- Media groups can upload fresh files through `attach://`
+  references: `input_photo_file`, `input_video_file`,
+  `input_audio_file` and `input_document_file` items are read from
+  disk by `send_media_group`, and the `MediaGroupUploads` builder
+  with `send_media_group_uploads` sends in-memory bytes. Photo and
+  video can mix, audio groups only with audio and documents only
+  with documents, matching Bot API album rules. Thumbnails can be
+  uploaded the same way, and `edit_message_media` accepts a local
+  file path too.
+- Inline query results cover every Bot API shape: article, photo,
+  gif, mpeg4 gif, video, audio, voice, document, location, venue,
+  contact, game and sticker, plus cached photo, gif, mpeg4 gif,
+  video, audio, voice, document and sticker variants, each with a
+  constructor. Captions, reply markup and text, location, venue or
+  contact input message content can be attached, and
+  `answer_inline_query` validates required fields, unique ids and
+  the 50 result limit before sending.
+- Replied-to messages are parsed into a nested reply chain:
+  `Message.reply_chain` holds up to `MAX_REPLY_DEPTH` (4) levels of
+  `ReplyMessage` with text, caption, sender, chat and media, and
+  `reply_truncated` marks deeper chains. `message_reply` returns
+  the first level.
+- Reaction, business, boost and paid media updates parse into typed
+  payloads: `message_reaction`, `message_reaction_count`,
+  `business_connection`, `business_message`,
+  `edited_business_message`, `deleted_business_messages`,
+  `chat_boost`, `removed_chat_boost`, `purchased_paid_media`, plus
+  `shipping_query` and `pre_checkout_query`. Business messages keep
+  filling the plain message fields for compatibility, and messages
+  expose `business_connection_id`, `sender_business_bot` and
+  `is_from_offline`.
+- Album and inline examples, and a stage 1 test covering inline
+  result JSON, media group uploads, reply chains and the new update
+  payloads against the mock transport.
+
 ## [1.0.1] - 2026-12-24
 
 ### Changed

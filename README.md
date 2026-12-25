@@ -9,12 +9,13 @@ webhooks, messages and media, inline and reply keyboards, callback
 answers, group administration, file downloads, and structured Telegram
 errors with automatic retry, including 429 `retry_after` handling.
 
-Status: **version 1.0.1**. The client, parsers, retry logic and
-HTTP transport are covered by unit tests, an in-process mock transport
-and a local HTTP mock server. It has **not** been live-tested against
-Telegram yet, so treat the first live run with a real bot token as a
-verification step, not a formality. Nothing here needs a user account
-or MTProto; a bot token from BotFather is enough.
+Status: **version 1.1.0**. The 1.0 line was live-tested against
+Telegram in private chat and in a group, including media sends,
+keyboards, polls, reactions, pins, invite links and chat
+administration. The 1.1.0 additions are covered by unit tests and
+the in-process mock transport, and still want a live pass for the
+new media group upload path. Nothing here needs a user account or
+MTProto; a bot token from BotFather is enough.
 
 ## Contents
 
@@ -47,7 +48,7 @@ or MTProto; a bot token from BotFather is enough.
 | Send, reply, edit, delete, forward and copy messages | Mock-tested |
 | Photo, video, animation, audio, voice, document, sticker and video note | Mock-tested |
 | Media upload by bytes or file path, multipart encoded | HTTP mock-tested |
-| Media groups of 2 to 10 items by file id or URL | Mock-tested |
+| Media groups of 2 to 10 items by file id, URL or fresh upload | Mock-tested |
 | Inline keyboard, reply keyboard, remove keyboard and force reply | Unit-tested |
 | Callback query answers, inline query answers, web app answers | Mock-tested |
 | Chat action, dice, location, venue, contact and poll | Implemented, parser-tested |
@@ -59,8 +60,11 @@ or MTProto; a bot token from BotFather is enough.
 | `getFile` and file download to memory or disk | HTTP mock-tested |
 | Bot commands, name, description, menu button and default rights | Mock-tested |
 | Typed Update, Message, User, Chat and CallbackQuery parsing | Unit-tested |
+| Inline results: article, media, location, venue, contact, game, cached | Mock-tested |
+| Nested reply chain parsing, up to 4 levels | Unit-tested |
+| Reaction, business, boost and paid media update parsing | Unit-tested |
 | In-process mock transport for testing bots without Telegram | Unit-tested |
-| Live Telegram verification | Not yet, needs a bot token |
+| Live Telegram verification | 1.0 line live-tested, 1.1.0 additions pending |
 
 ## Requirements
 
@@ -75,12 +79,10 @@ or MTProto; a bot token from BotFather is enough.
 
 ## Install
 
-GooseGram is not published yet. Until the first release is pushed,
-clone or copy this folder and import it by relative path from your
-program, the same way the programs in `examples/` do: each one imports
-the package from the parent folder and uses the `goosegram::` prefix
-for every call. Once published, the import switches to the repository
-path with a pinned revision, like goose-wa imports its signal package.
+Import the package from this repository with a pinned revision, the
+same way goose-wa imports its signal package, or by relative path
+from a local checkout, the same way the programs in `examples/` do.
+Either way every call uses the `goosegram::` prefix.
 
 Keep the bot token out of source code. The client reads it from the
 `BOT_TOKEN` environment variable (`client/client.goose:33`), or from
@@ -101,15 +103,17 @@ a named variable with `bot_from_env_named`
    acknowledges callback queries. Pass a round count after `--` to
    stop after that many poll rounds instead of running forever.
 4. Message your bot from Telegram. Command parsing is
-   `message_command` (`types/message.goose:197`): it strips the
+   `message_command` (`types/message.goose:285`): it strips the
    leading slash and any `@BotName` suffix, lowercases the command,
    and returns the remaining text as arguments.
 5. Try `examples/keyboard.goose -- <chat-id>` to send an inline
    keyboard, then watch the callback arrive in the polling example.
    `examples/message.goose`, `examples/media.goose`,
+   `examples/album.goose`, `examples/inline.goose`,
    `examples/group.goose` and `examples/file.goose` cover sending
-   text, sending media by file or file id, inspecting a chat, and
-   downloading a file by file id.
+   text, sending media by file or file id, uploading an album,
+   answering an inline query, inspecting a chat, and downloading a
+   file by file id.
 6. For production, prefer a webhook: `examples/webhook.goose` shows
    info, set and delete. Set `WEBHOOK_SECRET` so Telegram sends the
    secret header, and compare it with `webhook_secret_matches`
@@ -177,14 +181,18 @@ private chats, groups, supergroups and channels share one code path.
 
 ### Updates, polling and webhooks
 
-`Update` (`types/update.goose:83`) carries the update id, a kind, and
-the payload for message, edited message, channel post, edited channel
-post, callback query, inline query, chosen inline result, chat member
-change, my chat member change, join request and poll answer. Other
-update kinds are recognized by name through `update_kind_from_name`
-(`types/update.goose:137`) but not parsed into payloads yet.
-`update_effective_message` (`types/update.goose:172`) returns
-whichever message variant an update carries.
+`Update` (`types/update.goose:87`) carries the update id, a kind, and
+a typed payload for every Bot API update family: messages, edited
+messages, channel posts, business connection, business messages,
+deleted business messages, message reactions and reaction counts,
+callback and inline queries, chosen inline results, shipping and
+pre-checkout queries, purchased paid media, polls and poll answers,
+chat member changes, join requests, and chat boosts added or
+removed. `update_kind_from_name` (`types/update.goose:167`) maps
+allowed-updates names to kinds, and `update_effective_message`
+(`types/update.goose:212`) returns whichever message variant an
+update carries, business messages included. Business messages also
+fill the plain message fields, so older handlers keep working.
 
 `poll_updates` keeps the offset in the bot: it requests updates from
 the stored offset, then advances past the highest update id seen, so
@@ -203,12 +211,17 @@ dropping pending updates and the secret token.
 
 ### Messages and media
 
-`Message` (`types/message.goose:86`) is a fixed-size struct covering
+`Message` (`types/message.goose:142`) is a fixed-size struct covering
 text, caption, entities, photos, audio, document, video, animation,
 voice, video note, sticker, contact, location, venue, poll, dice,
 service events such as joins and title changes, the pinned message
-id, reply target id and whether an inline keyboard is attached.
-`message_kind` (`types/message.goose:150`) classifies it.
+id, business connection fields and whether an inline keyboard is
+attached. A replied-to message is parsed into `reply_chain`, up to
+`MAX_REPLY_DEPTH` (4) nested `ReplyMessage` levels
+(`types/message.goose:88`) with sender, chat, text, caption and
+media; `reply_truncated` marks a deeper chain and `message_reply`
+(`types/message.goose:260`) returns the first level. `message_kind`
+classifies the message itself.
 
 Sending text takes `SendOptions` (`types/input.goose:39`): parse
 mode, link preview switch, silent delivery, content protection,
@@ -226,10 +239,18 @@ video note. `MediaOptions` (`types/input.goose:69`) carries caption,
 caption parse mode, duration, dimensions, performer, title, thumbnail
 file id, spoiler, silent delivery and reply markup. Sticker sends
 also accept the emoji field. `send_media_group`
-(`client/media.goose:268`) sends 2 to 10 photos, videos, audio or
-documents as one album, built with the `input_photo`, `input_video`,
-`input_audio` and `input_document` constructors
-(`types/input.goose:143`).
+(`client/media_group.goose:238`) sends 2 to 10 items as one album,
+built with the `input_photo`, `input_video`, `input_audio` and
+`input_document` constructors (`types/input.goose:235`) for file ids
+and URLs, or the matching `_file` constructors for fresh uploads
+read from disk and sent as `attach://` multipart parts. Photo and
+video can mix in one album; audio only groups with audio and
+documents only with documents, and the client rejects other mixes
+before sending. In-memory bytes go through the `MediaGroupUploads`
+builder (`types/input.goose:169`) and `send_media_group_uploads`
+(`client/media_group.goose:246`), and thumbnails can be uploaded
+the same way. `edit_message_media`
+(`client/media_group.goose:261`) also accepts a local file path.
 
 ### Keyboards and callbacks
 
@@ -249,9 +270,18 @@ plus resize, one-time, persistent, selective and placeholder options
 Callback queries arrive inside updates; answer them with
 `answer_callback_query` (`client/interaction.goose:10`) or the text
 and alert shortcuts next to it, so the user's client stops showing a
-loading indicator. Inline queries are answered with article results
-built by `inline_article` (`client/interaction.goose:50`) and sent
-through `answer_inline_query` (`client/interaction.goose:89`).
+loading indicator. Inline queries are answered through
+`answer_inline_query` (`client/interaction.goose:46`) with results
+built by the constructors in `types/inline_result.goose`:
+`inline_article` (`types/inline_result.goose:72`), photo, gif, mpeg4
+gif, video, audio, voice, document, location, venue, contact and
+game results, plus cached variants such as `inline_cached_photo`
+(`types/inline_result.goose:193`) and `inline_sticker` for file ids
+already on Telegram. Captions, reply markup and text, location,
+venue or contact input message content attach through the
+`inline_result_with_*` helpers, and the answer call validates
+required fields, unique ids and the 50 result limit first
+(`inline_result_is_valid`, `types/inline_result.goose:304`).
 
 ### Mock transport
 
@@ -298,7 +328,7 @@ practice, but a very long description or bio can be cut.
   (`client/bot.goose:18`), `close_bot` (`client/bot.goose:24`).
 - `set_my_commands` (`client/bot.goose:30`), `delete_my_commands`,
   `get_my_commands`, with scope builders `command_scope_default`
-  through `command_scope_chat_member` (`client/bot.goose:112`).
+  (`client/bot.goose:81`) through `command_scope_chat_member`.
 - `set_my_name`, `get_my_name`, `set_my_description`,
   `get_my_description`, `set_my_short_description`,
   `get_my_short_description` in `client/bot.goose`.
@@ -334,9 +364,13 @@ practice, but a very long description or bio can be cut.
 - `send_photo`, `send_video`, `send_animation`, `send_audio`,
   `send_voice`, `send_document`, `send_sticker`, `send_video_note`,
   each with `_upload` and `_file` variants, in `client/media.goose`.
-- `send_media_group` (`client/media.goose:268`) and
-  `edit_message_media` (`client/media.goose:313`).
-- `get_user_profile_photos` (`client/media.goose:326`) returns the
+- `send_media_group` (`client/media_group.goose:238`),
+  `send_media_group_uploads` (`client/media_group.goose:246`),
+  `send_media_group_files` and `edit_message_media`
+  (`client/media_group.goose:261`) in `client/media_group.goose`,
+  with `InputMedia`, `InputMediaUpload` and the
+  `MediaGroupUploads` builder in `types/input.goose`.
+- `get_user_profile_photos` (`client/media.goose:268`) returns the
   total count and a flattened list of photo sizes.
 - `photo_largest` (`types/media.goose:102`) picks the biggest size
   from a photo array, and `mime_from_filename`
@@ -361,8 +395,16 @@ practice, but a very long description or bio can be cut.
 ### Interaction and files
 
 - `answer_callback_query` (`client/interaction.goose:10`),
-  `answer_callback_text`, `answer_callback_alert`, `inline_article`,
-  `answer_inline_query`, `answer_web_app_query`.
+  `answer_callback_text`, `answer_callback_alert`,
+  `answer_inline_query` (`client/interaction.goose:46`) and
+  `answer_web_app_query` in `client/interaction.goose`.
+- `InlineQueryResult` (`types/inline_result.goose:5`) with
+  constructors for article, photo, gif, mpeg4 gif, video, audio,
+  voice, document, location, venue, contact, game, sticker and the
+  cached variants, plus `inline_result_with_caption`,
+  `inline_result_with_markup`, `inline_result_with_text`,
+  `inline_result_with_content` and the location, venue and contact
+  content builders in `types/inline_result.goose`.
 - `get_file` (`client/file.goose:6`), `download_file`,
   `download_file_to`, `download_file_path`, `file_download_url`.
 
@@ -374,14 +416,23 @@ practice, but a very long description or bio can be cut.
   `ChatAdministratorRights` in `types/chat.goose`.
 - `PhotoSize`, `Audio`, `Document`, `Video`, `Animation`, `Voice`,
   `VideoNote`, `Sticker`, `TgFile` in `types/media.goose`.
-- `Message`, `MessageEntity`, `Contact`, `Location`, `Venue`, `Poll`,
-  `PollOption`, `Dice` in `types/message.goose`.
+- `Message`, `ReplyMessage`, `MessageEntity`, `Contact`,
+  `Location`, `Venue`, `Poll`, `PollOption`, `Dice` in
+  `types/message.goose`.
 - `Update`, `CallbackQuery`, `InlineQuery`, `ChosenInlineResult`,
   `ChatMemberUpdated`, `ChatJoinRequest`, `PollAnswer` in
-  `types/update.goose`.
-- Parsers for every type above in `api/parse.goose`, including
-  `parse_update` (`api/parse.goose:832`) and `parse_updates`
-  (`api/parse.goose:840`) for webhook bodies and stored JSON.
+  `types/update.goose`; `ReactionType`, `MessageReactionUpdated`
+  and `MessageReactionCountUpdated` in `types/reaction.goose`;
+  `BusinessConnection`, `BusinessBotRights` and
+  `BusinessMessagesDeleted` in `types/business.goose`;
+  `ChatBoost`, `ChatBoostUpdated` and `ChatBoostRemoved` in
+  `types/boost.goose`; `PaidMediaPurchased`, `ShippingQuery` and
+  `PreCheckoutQuery` in `types/paid_media.goose`.
+- Parsers for every type above in `api/parse.goose` and
+  `api/parse_update.goose`, including `parse_message`
+  (`api/parse.goose:698`), `parse_update` (`api/parse.goose:706`)
+  and `parse_updates` (`api/parse.goose:714`) for webhook bodies
+  and stored JSON.
 
 ## Project structure
 
@@ -395,13 +446,19 @@ goosegram/
     user.goose           User, display name, mention
     chat.goose           Chat, ChatMember, permissions, invite links
     media.goose          photo, audio, video, sticker, file types
-    message.goose        Message, entities, poll, command parsing
+    message.goose        Message, reply chain, entities, poll
+    reaction.goose       reaction types and reaction updates
+    business.goose       business connection and rights
+    boost.goose          chat boost source, added and removed
+    paid_media.goose     paid media purchase, shipping, checkout
     update.goose         Update, callback, inline, member updates
+    inline_result.goose  inline query result shapes and builders
     keyboard.goose       inline and reply keyboard builders
     input.goose          ChatId, send and media options, commands
   api/
     json_util.goose      JSON parameter builder, envelope parser
     parse.goose          typed JSON parsers for API objects
+    parse_update.goose   reaction, business, boost, update parsers
     mock.goose           in-process mock transport and recorder
   transport/
     http.goose           HTTPS client over OpenSSL, proxy, redirects
@@ -411,7 +468,8 @@ goosegram/
     bot.goose            getMe, commands, name, menu button
     updates.goose        long polling and webhooks
     message.goose        send, edit, delete, forward, pin, poll
-    media.goose          media sends, albums, profile photos
+    media.goose          media sends and profile photos
+    media_group.goose    albums, attach uploads, media editing
     chat.goose           chat info and administration
     interaction.goose    callback, inline and web app answers
     file.goose           getFile and downloads
@@ -428,6 +486,8 @@ goosegram/
 | `examples/webhook.goose` | Webhook info, set and delete |
 | `examples/message.goose` | Chat action and sending text |
 | `examples/media.goose` | Sending media by file path or file id |
+| `examples/album.goose` | Uploading an album of local files |
+| `examples/inline.goose` | Answering an inline query |
 | `examples/keyboard.goose` | Inline keyboard with callback and URL buttons |
 | `examples/group.goose` | Chat info, member count, administrators |
 | `examples/file.goose` | Downloading a file by file id |
@@ -449,6 +509,7 @@ development but are not run against Telegram by the test suite.
 | `test/retry_test.goose` | 429 and 502 retry, no-retry permanent errors |
 | `test/http_mock_test.goose` | Real HTTP transport against a local mock server |
 | `test/keepalive_test.goose` | Connection reuse, chunked body, reconnect after close |
+| `test/stage1_test.goose` | Inline results, album uploads, reply chain, new updates |
 
 Run each test with `goose run test/<name>_test.goose` from the project
 root; a silent exit with status 0 is a pass. The HTTP mock test needs
@@ -489,21 +550,18 @@ Telegram-style error envelopes end to end, locally.
 
 ## Limitations
 
-- Not live-tested against Telegram yet. The mock and HTTP mock tests
-  prove the client logic and wire format locally; the first run with
-  a real token still needs verification.
+- The 1.1.0 additions are mock-tested; the new media group upload
+  path and inline result shapes still want a live pass against
+  Telegram.
 - Bot API only: no MTProto, no user accounts, no reading chats the
   bot is not in.
-- Payments, games, stories, business connections, forum topics,
-  sticker set management and giveaway or boost updates are not
-  implemented yet. Unknown update kinds are recognized by name only.
-- Inline query results cover the article shape; other result types
-  can be sent as raw JSON through `answer_inline_query` callers that
-  build their own result list.
-- Media groups accept file ids and URLs only, not fresh uploads
-  through `attach://` references.
-- A replied-to message is exposed as its message id, not a nested
-  full message. Profile photos are flattened across size sets.
+- Payments, games, stories, forum topics and sticker set
+  management are not implemented yet. Business, boost, reaction and
+  paid media updates parse into typed payloads, but there are no
+  send-side helpers for those families yet.
+- Reply chains keep the largest photo size per level instead of
+  every size, and stop at 4 levels. Profile photos are flattened
+  across size sets.
 - Menu buttons are raw JSON in both directions.
 - Calls are blocking and the mock queue is a single global queue, so
   one process should drive one bot at a time, or serialize calls.

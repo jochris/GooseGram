@@ -300,7 +300,69 @@ fn parse_poll_node(node: json::Node?) -> Poll {
     return poll;
 }
 
-fn parse_message_node(node: json::Node?) -> Message {
+fn reply_from_message(message: Message&) -> ReplyMessage {
+    var reply = ReplyMessage {};
+    reply.message_id = message.message_id;
+    reply.message_thread_id = message.message_thread_id;
+    reply.date = message.date;
+    reply.edit_date = message.edit_date;
+    reply.chat = message.chat;
+    reply.from = message.from;
+    reply.has_from = message.has_from;
+    reply.sender_chat = message.sender_chat;
+    reply.has_sender_chat = message.has_sender_chat;
+    reply.sender_business_bot = message.sender_business_bot;
+    reply.has_sender_business_bot =
+        message.has_sender_business_bot;
+    reply.business_connection_id = message.business_connection_id;
+    reply.author_signature = message.author_signature;
+    reply.forward_origin_type = message.forward_origin_type;
+    reply.forward_date = message.forward_date;
+    reply.is_automatic_forward = message.is_automatic_forward;
+    reply.is_from_offline = message.is_from_offline;
+    reply.reply_to_message_id = message.reply_to_message_id;
+    reply.has_reply_to = message.has_reply_to;
+    reply.via_bot = message.via_bot;
+    reply.has_via_bot = message.has_via_bot;
+    reply.media_group_id = message.media_group_id;
+    reply.text = message.text;
+    reply.caption = message.caption;
+    reply.photo_count = message.photo_count;
+    if message.photo_count > 0 {
+        let largest, found = photo_largest(
+            message.photo[..message.photo_count]);
+        if found { reply.photo = largest; }
+    }
+    reply.audio = message.audio;
+    reply.has_audio = message.has_audio;
+    reply.document = message.document;
+    reply.has_document = message.has_document;
+    reply.video = message.video;
+    reply.has_video = message.has_video;
+    reply.animation = message.animation;
+    reply.has_animation = message.has_animation;
+    reply.voice = message.voice;
+    reply.has_voice = message.has_voice;
+    reply.video_note = message.video_note;
+    reply.has_video_note = message.has_video_note;
+    reply.sticker = message.sticker;
+    reply.has_sticker = message.has_sticker;
+    reply.contact = message.contact;
+    reply.has_contact = message.has_contact;
+    reply.location = message.location;
+    reply.has_location = message.has_location;
+    reply.venue = message.venue;
+    reply.has_venue = message.has_venue;
+    reply.poll = message.poll;
+    reply.has_poll = message.has_poll;
+    reply.dice = message.dice;
+    reply.has_dice = message.has_dice;
+    reply.has_inline_keyboard = message.has_inline_keyboard;
+    return reply;
+}
+
+recursive fn parse_message_node_depth(node: json::Node?, depth: i64)
+    -> Message {
     var message = Message {};
     if !node { return message; }
     message.message_id = node_int(node, "message_id");
@@ -328,10 +390,41 @@ fn parse_message_node(node: json::Node?) -> Message {
     }
     message.is_automatic_forward =
         node_bool(node, "is_automatic_forward");
+    message.business_connection_id =
+        node_str(node, "business_connection_id", 128);
+    let sender_business_bot =
+        json::member(node, "sender_business_bot");
+    if sender_business_bot {
+        message.has_sender_business_bot = true;
+        message.sender_business_bot =
+            parse_user_node(sender_business_bot);
+    }
+    message.is_from_offline = node_bool(node, "is_from_offline");
     let reply = json::member(node, "reply_to_message");
     if reply {
         message.has_reply_to = true;
         message.reply_to_message_id = node_int(reply, "message_id");
+        if depth >= MAX_REPLY_DEPTH {
+            message.reply_truncated = true;
+        } else {
+            let reply_message =
+                parse_message_node_depth(reply, depth + 1);
+            message.reply_chain[0] =
+                reply_from_message(reply_message);
+            message.reply_count = 1;
+            var nested_count = reply_message.reply_count;
+            if nested_count > MAX_REPLY_DEPTH - 1 {
+                nested_count = MAX_REPLY_DEPTH - 1;
+            }
+            for i in nested_count {
+                message.reply_chain[i + 1] =
+                    reply_message.reply_chain[i];
+                message.reply_count += 1;
+            }
+            message.reply_truncated =
+                reply_message.reply_truncated ||
+                reply_message.reply_count > nested_count;
+        }
     }
     let via_bot = json::member(node, "via_bot");
     if via_bot {
@@ -494,227 +587,8 @@ fn parse_message_node(node: json::Node?) -> Message {
     return message;
 }
 
-fn parse_callback_node(node: json::Node?) -> CallbackQuery {
-    var query = CallbackQuery {};
-    if !node { return query; }
-    query.id = node_str(node, "id", 128);
-    query.from = parse_user_node(json::member(node, "from"));
-    let message = json::member(node, "message");
-    if message {
-        query.has_message = true;
-        query.message = parse_message_node(message);
-    }
-    query.inline_message_id = node_str(node, "inline_message_id", 128);
-    query.chat_instance = node_str(node, "chat_instance", 128);
-    query.data = node_str(node, "data", 256);
-    query.game_short_name = node_str(node, "game_short_name", 64);
-    return query;
-}
-
-fn parse_chat_member_updated_node(node: json::Node?)
-    -> ChatMemberUpdated {
-    var updated = ChatMemberUpdated {};
-    if !node { return updated; }
-    updated.chat = parse_chat_node(json::member(node, "chat"));
-    updated.from = parse_user_node(json::member(node, "from"));
-    updated.date = node_int(node, "date");
-    let old_member = json::member(node, "old_chat_member");
-    if old_member {
-        updated.old_status = node_str(old_member, "status", 32);
-    }
-    let new_member = json::member(node, "new_chat_member");
-    if new_member {
-        updated.new_status = node_str(new_member, "status", 32);
-        updated.user =
-            parse_user_node(json::member(new_member, "user"));
-    }
-    let invite = json::member(node, "invite_link");
-    if invite {
-        updated.invite_link = node_str(invite, "invite_link", 256);
-    }
-    updated.via_join_request = node_bool(node, "via_join_request");
-    updated.via_chat_folder_invite_link =
-        node_bool(node, "via_chat_folder_invite_link");
-    return updated;
-}
-
-fn parse_update_node(node: json::Node?) -> Update {
-    var update = Update {};
-    if !node { return update; }
-    update.update_id = node_int(node, "update_id");
-    let message = json::member(node, "message");
-    if message {
-        update.kind = UpdateKind.Message;
-        update.has_message = true;
-        update.message = parse_message_node(message);
-        return update;
-    }
-    let edited = json::member(node, "edited_message");
-    if edited {
-        update.kind = UpdateKind.EditedMessage;
-        update.has_edited_message = true;
-        update.edited_message = parse_message_node(edited);
-        return update;
-    }
-    let channel_post = json::member(node, "channel_post");
-    if channel_post {
-        update.kind = UpdateKind.ChannelPost;
-        update.has_channel_post = true;
-        update.channel_post = parse_message_node(channel_post);
-        return update;
-    }
-    let edited_channel = json::member(node, "edited_channel_post");
-    if edited_channel {
-        update.kind = UpdateKind.EditedChannelPost;
-        update.has_edited_channel_post = true;
-        update.edited_channel_post =
-            parse_message_node(edited_channel);
-        return update;
-    }
-    let business = json::member(node, "business_message");
-    if business {
-        update.kind = UpdateKind.BusinessMessage;
-        update.has_message = true;
-        update.message = parse_message_node(business);
-        return update;
-    }
-    let edited_business = json::member(node, "edited_business_message");
-    if edited_business {
-        update.kind = UpdateKind.EditedBusinessMessage;
-        update.has_edited_message = true;
-        update.edited_message = parse_message_node(edited_business);
-        return update;
-    }
-    if node_has(node, "deleted_business_messages") {
-        update.kind = UpdateKind.DeletedBusinessMessages;
-        return update;
-    }
-    let callback = json::member(node, "callback_query");
-    if callback {
-        update.kind = UpdateKind.CallbackQuery;
-        update.has_callback_query = true;
-        update.callback_query = parse_callback_node(callback);
-        return update;
-    }
-    let inline = json::member(node, "inline_query");
-    if inline {
-        update.kind = UpdateKind.InlineQuery;
-        update.has_inline_query = true;
-        update.inline_query.id = node_str(inline, "id", 128);
-        update.inline_query.from =
-            parse_user_node(json::member(inline, "from"));
-        update.inline_query.query = node_str(inline, "query", 512);
-        update.inline_query.offset = node_str(inline, "offset", 128);
-        update.inline_query.chat_type =
-            node_str(inline, "chat_type", 32);
-        return update;
-    }
-    let chosen = json::member(node, "chosen_inline_result");
-    if chosen {
-        update.kind = UpdateKind.ChosenInlineResult;
-        update.has_chosen_inline_result = true;
-        update.chosen_inline_result.result_id =
-            node_str(chosen, "result_id", 128);
-        update.chosen_inline_result.from =
-            parse_user_node(json::member(chosen, "from"));
-        update.chosen_inline_result.query =
-            node_str(chosen, "query", 512);
-        update.chosen_inline_result.inline_message_id =
-            node_str(chosen, "inline_message_id", 128);
-        return update;
-    }
-    let my_member = json::member(node, "my_chat_member");
-    if my_member {
-        update.kind = UpdateKind.MyChatMember;
-        update.has_my_chat_member = true;
-        update.my_chat_member =
-            parse_chat_member_updated_node(my_member);
-        return update;
-    }
-    let member = json::member(node, "chat_member");
-    if member {
-        update.kind = UpdateKind.ChatMember;
-        update.has_chat_member = true;
-        update.chat_member = parse_chat_member_updated_node(member);
-        return update;
-    }
-    let join_request = json::member(node, "chat_join_request");
-    if join_request {
-        update.kind = UpdateKind.ChatJoinRequest;
-        update.has_chat_join_request = true;
-        update.chat_join_request.chat =
-            parse_chat_node(json::member(join_request, "chat"));
-        update.chat_join_request.from =
-            parse_user_node(json::member(join_request, "from"));
-        update.chat_join_request.user_chat_id =
-            node_int(join_request, "user_chat_id");
-        update.chat_join_request.date =
-            node_int(join_request, "date");
-        update.chat_join_request.bio =
-            node_str(join_request, "bio", 512);
-        let invite = json::member(join_request, "invite_link");
-        if invite {
-            update.chat_join_request.invite_link =
-                node_str(invite, "invite_link", 256);
-        }
-        return update;
-    }
-    let poll = json::member(node, "poll");
-    if poll {
-        update.kind = UpdateKind.Poll;
-        update.has_poll = true;
-        update.poll = parse_poll_node(poll);
-        return update;
-    }
-    let poll_answer = json::member(node, "poll_answer");
-    if poll_answer {
-        update.kind = UpdateKind.PollAnswer;
-        update.has_poll_answer = true;
-        update.poll_answer.poll_id =
-            node_str(poll_answer, "poll_id", 128);
-        let user = json::member(poll_answer, "user");
-        if user {
-            update.poll_answer.has_user = true;
-            update.poll_answer.user = parse_user_node(user);
-        }
-        let voter_chat = json::member(poll_answer, "voter_chat");
-        if voter_chat {
-            update.poll_answer.has_voter_chat = true;
-            update.poll_answer.voter_chat =
-                parse_chat_node(voter_chat);
-        }
-        let option_ids = json::member(poll_answer, "option_ids");
-        if option_ids {
-            var child = option_ids.first;
-            while child && update.poll_answer.option_count < 12 {
-                let value, found = json::as_i64(child);
-                if found {
-                    update.poll_answer.option_ids[
-                        update.poll_answer.option_count] = value;
-                    update.poll_answer.option_count += 1;
-                }
-                child .= child.next;
-            }
-        }
-        return update;
-    }
-    if node_has(node, "message_reaction") {
-        update.kind = UpdateKind.MessageReaction;
-        return update;
-    }
-    if node_has(node, "message_reaction_count") {
-        update.kind = UpdateKind.MessageReactionCount;
-        return update;
-    }
-    if node_has(node, "chat_boost") {
-        update.kind = UpdateKind.ChatBoost;
-        return update;
-    }
-    if node_has(node, "removed_chat_boost") {
-        update.kind = UpdateKind.RemovedChatBoost;
-        return update;
-    }
-    return update;
+fn parse_message_node(node: json::Node?) -> Message {
+    return parse_message_node_depth(node, 0);
 }
 
 fn parse_chat_member_node(node: json::Node?) -> ChatMember {
