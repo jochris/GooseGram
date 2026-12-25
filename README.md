@@ -8,15 +8,18 @@ Telegram companion of
 [goose-wa](https://github.com/jochris/goose-wa). It talks to the
 official Bot API over HTTPS with a small typed client: long polling or
 webhooks, messages and media, inline and reply keyboards, callback
-answers, group administration, file downloads, and structured Telegram
-errors with automatic retry, including 429 `retry_after` handling.
+answers, group administration, payments, games, stories, forum
+topics, file downloads, and structured Telegram errors with automatic
+retry, including 429 `retry_after` handling.
 
-Status: **version 1.1.0**. The 1.0 line was live-tested against
+Status: **version 1.2.0**. The 1.0 line was live-tested against
 Telegram in private chat and in a group, including media sends,
 keyboards, polls, reactions, pins, invite links and chat
-administration. The 1.1.0 additions are covered by unit tests and
-the in-process mock transport, and still want a live pass for the
-new media group upload path. Nothing here needs a user account or
+administration, and the 1.1.0 media group upload path was
+live-proven with an album delivered to the owner on 2026-12-25.
+The 1.2.0 payments, games, stories and forum topics additions are
+covered by unit tests and the in-process mock transport and have
+not had a live pass yet. Nothing here needs a user account or
 MTProto; a bot token from BotFather is enough.
 
 ## Contents
@@ -65,8 +68,14 @@ MTProto; a bot token from BotFather is enough.
 | Inline results: article, media, location, venue, contact, game, cached | Mock-tested |
 | Nested reply chain parsing, up to 4 levels | Unit-tested |
 | Reaction, business, boost and paid media update parsing | Unit-tested |
+| Payments: invoices, invoice links, shipping and pre-checkout answers | Mock-tested |
+| Telegram Stars refunds and star transaction history | Mock-tested |
+| Games: send game, set scores, high score tables | Mock-tested |
+| Stories: post, edit, repost and delete with areas and uploads | Mock-tested |
+| Forum topics and general topic management | Mock-tested |
+| Invoice, payment, game and forum service message parsing | Unit-tested |
 | In-process mock transport for testing bots without Telegram | Unit-tested |
-| Live Telegram verification | 1.0 line live-tested, 1.1.0 additions pending |
+| Live Telegram verification | 1.0 and 1.1.0 album upload live-tested, 1.2.0 pending |
 
 ## Requirements
 
@@ -105,7 +114,7 @@ a named variable with `bot_from_env_named`
    acknowledges callback queries. Pass a round count after `--` to
    stop after that many poll rounds instead of running forever.
 4. Message your bot from Telegram. Command parsing is
-   `message_command` (`types/message.goose:285`): it strips the
+   `message_command` (`types/message.goose:314`): it strips the
    leading slash and any `@BotName` suffix, lowercases the command,
    and returns the remaining text as arguments.
 5. Try `examples/keyboard.goose -- <chat-id>` to send an inline
@@ -213,17 +222,20 @@ dropping pending updates and the secret token.
 
 ### Messages and media
 
-`Message` (`types/message.goose:142`) is a fixed-size struct covering
+`Message` (`types/message.goose:148`) is a fixed-size struct covering
 text, caption, entities, photos, audio, document, video, animation,
 voice, video note, sticker, contact, location, venue, poll, dice,
-service events such as joins and title changes, the pinned message
-id, business connection fields and whether an inline keyboard is
-attached. A replied-to message is parsed into `reply_chain`, up to
-`MAX_REPLY_DEPTH` (4) nested `ReplyMessage` levels
-(`types/message.goose:88`) with sender, chat, text, caption and
-media; `reply_truncated` marks a deeper chain and `message_reply`
-(`types/message.goose:260`) returns the first level. `message_kind`
-classifies the message itself.
+invoice, successful and refunded payment and game payloads, forum
+topic service events with `is_topic_message` and
+`message_thread_id`, service events such as joins and title changes,
+the pinned message id, business connection fields and whether an
+inline keyboard is attached. A replied-to message is parsed into
+`reply_chain`, up to `MAX_REPLY_DEPTH` (4) nested `ReplyMessage`
+levels (`types/message.goose:90`) with sender, chat, text, caption
+and media; `reply_truncated` marks a deeper chain and
+`message_reply` (`types/message.goose:287`) returns the first level.
+`message_kind` (`types/message.goose:236`) classifies the message
+itself, including the game and invoice kinds.
 
 Sending text takes `SendOptions` (`types/input.goose:39`): parse
 mode, link preview switch, silent delivery, content protection,
@@ -284,6 +296,121 @@ venue or contact input message content attach through the
 `inline_result_with_*` helpers, and the answer call validates
 required fields, unique ids and the 50 result limit first
 (`inline_result_is_valid`, `types/inline_result.goose:304`).
+
+### Payments
+
+An invoice is a title, description, payload, currency and a list of
+`LabeledPrice` values (`types/payment.goose:3`, built with
+`labeled_price` at `types/payment.goose:8`); `invoice_total`
+(`types/payment.goose:27`) sums the prices. `send_invoice`
+(`client/payment.goose:117`) sends one to a chat, and
+`create_invoice_link` (`client/payment.goose:159`) returns a
+shareable link instead. `InvoiceOptions` (`client/payment.goose:3`)
+carries the provider token, tips, subscription period, provider
+data, invoice photo, which buyer details to request, flexible
+shipping, and for `send_invoice` the message thread, notification,
+content protection and reply fields. Telegram Stars invoices use
+currency `XTR` with an empty provider token and exactly one price;
+the client rejects anything else before sending. A subscription
+link needs `XTR` and the 2592000 second period, also checked up
+front.
+
+When the invoice asks for a shipping address, a shipping query
+arrives in an update; answer it with `answer_shipping_query_ok`
+(`client/payment.goose:245`) and `ShippingOption` values
+(`types/payment.goose:35`, built with `shipping_option` at
+`types/payment.goose:42`), or `answer_shipping_query_error`
+(`client/payment.goose:252`). The pre-checkout query that follows
+is answered with `answer_pre_checkout_query_ok`
+(`client/payment.goose:287`) or `answer_pre_checkout_query_error`
+(`client/payment.goose:294`), and the paid message then carries
+`successful_payment` with its order info. Star payments can be
+refunded with `refund_star_payment` (`client/payment.goose:302`),
+and `get_star_transactions` (`client/payment.goose:325`) pages
+through the bot's Star history as `StarTransaction` values
+(`types/payment.goose:117`) whose source and receiver are
+`TransactionPartner` values (`types/payment.goose:103`): a user, a
+chat, or one of Telegram's own partners, with the invoice payload
+and subscription period kept when present.
+
+### Games
+
+`send_game` (`client/game.goose:8`) sends a game registered with
+BotFather by its short name, taking the usual `SendOptions`. The
+game message parses into `Game` (`types/game.goose:3`) with title,
+description, photo sizes, text and animation. When the player taps
+play, a callback query arrives with `game_short_name` set instead
+of data; `callback_is_game` (`types/game.goose:19`) tells the two
+apart. Scores are written with `set_game_score`
+(`client/game.goose:43`) for a chat message, which returns the
+edited message, or an empty message when Telegram answers plain
+true because the score did not change the message, and with
+`set_inline_game_score` (`client/game.goose:85`) for an inline
+message. `get_game_high_scores` (`client/game.goose:109`) and
+`get_inline_game_high_scores` (`client/game.goose:149`) read the
+table back as `GameHighScore` values (`types/game.goose:13`).
+`GameScoreOptions` (`client/game.goose:3`) carries the force and
+disable-edit-message switches.
+
+### Stories
+
+Stories are posted on behalf of a business account through its
+business connection: `post_story` (`client/story.goose:173`) takes
+the connection id, an `InputStoryContent`
+(`types/story.goose:8`) and an active period of 21600, 43200,
+86400 or 172800 seconds, validated before sending with
+`story_active_period_is_valid` (`types/story.goose:270`). Content
+is a photo or video by file id or URL (`input_story_photo`,
+`types/story.goose:26`; `input_story_video`,
+`types/story.goose:33`), by local file path
+(`input_story_photo_file`, `types/story.goose:42`;
+`input_story_video_file`, `types/story.goose:59`), or as uploaded
+bytes through `post_story_upload` (`client/story.goose:193`) with
+`input_story_photo_upload` (`types/story.goose:67`) or
+`input_story_video_upload` (`types/story.goose:79`); uploads go
+out as multipart with an `attach://` reference. `StoryOptions`
+(`types/story.goose:262`) carries the caption, its parse mode and
+entities, posting to the chat page, and content protection.
+Clickable areas are built with `story_area_location`
+(`types/story.goose:149`), `story_area_reaction`
+(`types/story.goose:163`), `story_area_link`
+(`types/story.goose:175`) and `story_area_unique_gift`
+(`types/story.goose:187`) as `StoryArea` values
+(`types/story.goose:127`). `edit_story` (`client/story.goose:250`)
+and `edit_story_upload` (`client/story.goose:270`) replace a
+posted story, `repost_story` (`client/story.goose:218`) reposts
+another chat's story, and `delete_story`
+(`client/story.goose:293`) removes one. Every call returns the
+`Story` (`types/story.goose:3`): the chat it belongs to and its
+id.
+
+### Forum topics
+
+In a forum supergroup, `create_forum_topic`
+(`client/forum.goose:16`) creates a topic and returns the
+`ForumTopic` (`types/forum.goose:3`) with its
+`message_thread_id`, name and icon; `ForumTopicOptions`
+(`types/forum.goose:25`, built with `forum_topic_options` at
+`types/forum.goose:32`) carries the icon color and custom emoji
+icon. `edit_forum_topic` (`client/forum.goose:49`) renames a topic
+or changes its icon, with `clear_icon_custom_emoji_id` sending the
+empty string Telegram expects to remove the icon. Topics close,
+reopen, delete and unpin through `close_forum_topic`
+(`client/forum.goose:81`), `reopen_forum_topic`
+(`client/forum.goose:87`), `delete_forum_topic`
+(`client/forum.goose:93`) and `unpin_all_forum_topic_messages`
+(`client/forum.goose:99`). The general topic has its own calls:
+`edit_general_forum_topic` (`client/forum.goose:106`),
+`close_general_forum_topic` (`client/forum.goose:125`),
+`reopen_general_forum_topic` (`client/forum.goose:131`),
+`hide_general_forum_topic` (`client/forum.goose:137`),
+`unhide_general_forum_topic` (`client/forum.goose:143`) and
+`unpin_all_general_forum_topic_messages`
+(`client/forum.goose:149`). Sending into a topic is the
+`message_thread_id` send option, and topic service messages parse
+into `forum_topic_created`, `forum_topic_edited`,
+`forum_topic_closed`, `forum_topic_reopened` and the general topic
+hidden and unhidden flags on the message.
 
 ### Mock transport
 
@@ -410,6 +537,64 @@ practice, but a very long description or bio can be cut.
 - `get_file` (`client/file.goose:6`), `download_file`,
   `download_file_to`, `download_file_path`, `file_download_url`.
 
+### Payments
+
+- `send_invoice` (`client/payment.goose:117`),
+  `create_invoice_link` (`client/payment.goose:159`) and
+  `InvoiceOptions` (`client/payment.goose:3`) with
+  `invoice_options_with_tips` in `client/payment.goose`.
+- `answer_shipping_query`, `answer_shipping_query_ok`
+  (`client/payment.goose:245`), `answer_shipping_query_error`
+  (`client/payment.goose:252`), `answer_pre_checkout_query`,
+  `answer_pre_checkout_query_ok` (`client/payment.goose:287`) and
+  `answer_pre_checkout_query_error` (`client/payment.goose:294`).
+- `refund_star_payment` (`client/payment.goose:302`) and
+  `get_star_transactions` (`client/payment.goose:325`).
+- `LabeledPrice`, `ShippingOption`, `Invoice`,
+  `SuccessfulPayment`, `RefundedPayment`, `TransactionPartner` and
+  `StarTransaction` in `types/payment.goose`, with `labeled_price`,
+  `labeled_prices_json`, `invoice_total`, `shipping_option` and
+  `shipping_options_json`.
+
+### Games
+
+- `send_game` (`client/game.goose:8`), `set_game_score`
+  (`client/game.goose:43`), `set_inline_game_score`
+  (`client/game.goose:85`), `get_game_high_scores`
+  (`client/game.goose:109`), `get_inline_game_high_scores`
+  (`client/game.goose:149`) and `GameScoreOptions`
+  (`client/game.goose:3`) in `client/game.goose`.
+- `Game`, `GameHighScore` and `callback_is_game`
+  (`types/game.goose:19`) in `types/game.goose`.
+
+### Stories
+
+- `post_story` (`client/story.goose:173`), `post_story_upload`
+  (`client/story.goose:193`), `repost_story`
+  (`client/story.goose:218`), `edit_story`
+  (`client/story.goose:250`), `edit_story_upload`
+  (`client/story.goose:270`) and `delete_story`
+  (`client/story.goose:293`) in `client/story.goose`.
+- `Story`, `InputStoryContent`, `InputStoryUpload`, `StoryArea`
+  and `StoryOptions` in `types/story.goose`, with the
+  `input_story_*` content constructors, the `story_area_*` area
+  constructors, `story_content_json`, `story_area_json`,
+  `story_areas_json` and `story_active_period_is_valid`.
+
+### Forum topics
+
+- `create_forum_topic` (`client/forum.goose:16`),
+  `edit_forum_topic` (`client/forum.goose:49`),
+  `close_forum_topic`, `reopen_forum_topic`, `delete_forum_topic`
+  and `unpin_all_forum_topic_messages` in `client/forum.goose`.
+- `edit_general_forum_topic` (`client/forum.goose:106`),
+  `close_general_forum_topic`, `reopen_general_forum_topic`,
+  `hide_general_forum_topic`, `unhide_general_forum_topic` and
+  `unpin_all_general_forum_topic_messages`.
+- `ForumTopic`, `ForumTopicCreated`, `ForumTopicEdited`,
+  `ForumTopicOptions` and `forum_topic_options` in
+  `types/forum.goose`.
+
 ### Types and parsing
 
 - `User` with `user_display_name` and `user_mention` in
@@ -430,11 +615,15 @@ practice, but a very long description or bio can be cut.
   `ChatBoost`, `ChatBoostUpdated` and `ChatBoostRemoved` in
   `types/boost.goose`; `PaidMediaPurchased`, `ShippingQuery` and
   `PreCheckoutQuery` in `types/paid_media.goose`.
-- Parsers for every type above in `api/parse.goose` and
-  `api/parse_update.goose`, including `parse_message`
-  (`api/parse.goose:698`), `parse_update` (`api/parse.goose:706`)
-  and `parse_updates` (`api/parse.goose:714`) for webhook bodies
-  and stored JSON.
+- Parsers for every type above in `api/parse.goose`,
+  `api/parse_update.goose` and `api/parse_stage2.goose`, including
+  `parse_message` (`api/parse.goose:748`), `parse_update`
+  (`api/parse.goose:756`) and `parse_updates`
+  (`api/parse.goose:764`) for webhook bodies and stored JSON, plus
+  `parse_invoice` (`api/parse_stage2.goose:200`), `parse_game`
+  (`api/parse_stage2.goose:208`), `parse_story`
+  (`api/parse_stage2.goose:216`) and `parse_forum_topic`
+  (`api/parse_stage2.goose:224`).
 
 ## Project structure
 
@@ -453,6 +642,10 @@ goosegram/
     business.goose       business connection and rights
     boost.goose          chat boost source, added and removed
     paid_media.goose     paid media purchase, shipping, checkout
+    payment.goose        prices, invoice, payment, star transactions
+    game.goose           game, high scores, game callback check
+    story.goose          story content, areas, options
+    forum.goose          forum topic and topic options
     update.goose         Update, callback, inline, member updates
     inline_result.goose  inline query result shapes and builders
     keyboard.goose       inline and reply keyboard builders
@@ -461,6 +654,7 @@ goosegram/
     json_util.goose      JSON parameter builder, envelope parser
     parse.goose          typed JSON parsers for API objects
     parse_update.goose   reaction, business, boost, update parsers
+    parse_stage2.goose   payment, game, story, forum parsers
     mock.goose           in-process mock transport and recorder
   transport/
     http.goose           HTTPS client over OpenSSL, proxy, redirects
@@ -474,6 +668,10 @@ goosegram/
     media_group.goose    albums, attach uploads, media editing
     chat.goose           chat info and administration
     interaction.goose    callback, inline and web app answers
+    payment.goose        invoices, checkout answers, stars
+    game.goose           send game, scores, high scores
+    story.goose          post, edit, repost, delete stories
+    forum.goose          forum and general topic management
     file.goose           getFile and downloads
   examples/              one runnable program per topic
   test/                  unit, mock and HTTP mock tests
@@ -493,6 +691,10 @@ goosegram/
 | `examples/keyboard.goose` | Inline keyboard with callback and URL buttons |
 | `examples/group.goose` | Chat info, member count, administrators |
 | `examples/file.goose` | Downloading a file by file id |
+| `examples/payment.goose` | Sending a Stars invoice and creating an invoice link |
+| `examples/game.goose` | Sending a registered game by short name |
+| `examples/story.goose` | Posting a photo story on a business connection |
+| `examples/forum.goose` | Creating a forum topic and printing its thread id |
 
 Examples read the token from `BOT_TOKEN` and take chat ids and other
 input as arguments after `--`. They are checked with the compiler in
@@ -512,6 +714,7 @@ development but are not run against Telegram by the test suite.
 | `test/http_mock_test.goose` | Real HTTP transport against a local mock server |
 | `test/keepalive_test.goose` | Connection reuse, chunked body, reconnect after close |
 | `test/stage1_test.goose` | Inline results, album uploads, reply chain, new updates |
+| `test/stage2_test.goose` | Payments, games, stories, forum topics, service parsing |
 
 Run each test with `goose run test/<name>_test.goose` from the project
 root; a silent exit with status 0 is a pass. The HTTP mock test needs
@@ -552,15 +755,18 @@ Telegram-style error envelopes end to end, locally.
 
 ## Limitations
 
-- The 1.1.0 additions are mock-tested; the new media group upload
-  path and inline result shapes still want a live pass against
+- The 1.2.0 payments, games, stories and forum topics additions
+  are mock and unit-tested; they still want a live pass against
   Telegram.
 - Bot API only: no MTProto, no user accounts, no reading chats the
   bot is not in.
-- Payments, games, stories, forum topics and sticker set
-  management are not implemented yet. Business, boost, reaction and
-  paid media updates parse into typed payloads, but there are no
-  send-side helpers for those families yet.
+- Sticker set management is not implemented yet. Business, boost,
+  reaction and paid media updates parse into typed payloads, but
+  there are no send-side helpers for those families yet.
+- Stories need a business connection whose rights include managing
+  stories, games need a game registered with BotFather under the
+  short name being sent, and forum topic calls need a forum
+  supergroup where the bot may manage topics.
 - Reply chains keep the largest photo size per level instead of
   every size, and stop at 4 levels. Profile photos are flattened
   across size sets.

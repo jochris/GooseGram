@@ -304,6 +304,7 @@ fn reply_from_message(message: Message&) -> ReplyMessage {
     var reply = ReplyMessage {};
     reply.message_id = message.message_id;
     reply.message_thread_id = message.message_thread_id;
+    reply.is_topic_message = message.is_topic_message;
     reply.date = message.date;
     reply.edit_date = message.edit_date;
     reply.chat = message.chat;
@@ -357,6 +358,9 @@ fn reply_from_message(message: Message&) -> ReplyMessage {
     reply.has_poll = message.has_poll;
     reply.dice = message.dice;
     reply.has_dice = message.has_dice;
+    reply.has_invoice = message.has_invoice;
+    reply.has_game = message.has_game;
+    reply.has_successful_payment = message.has_successful_payment;
     reply.has_inline_keyboard = message.has_inline_keyboard;
     return reply;
 }
@@ -367,6 +371,7 @@ recursive fn parse_message_node_depth(node: json::Node?, depth: i64)
     if !node { return message; }
     message.message_id = node_int(node, "message_id");
     message.message_thread_id = node_int(node, "message_thread_id");
+    message.is_topic_message = node_bool(node, "is_topic_message");
     message.date = node_int(node, "date");
     message.edit_date = node_int(node, "edit_date");
     message.chat = parse_chat_node(json::member(node, "chat"));
@@ -556,6 +561,51 @@ recursive fn parse_message_node_depth(node: json::Node?, depth: i64)
         message.dice.emoji = node_str(dice, "emoji", 16);
         message.dice.value = node_int(dice, "value");
     }
+    let invoice = json::member(node, "invoice");
+    if invoice {
+        message.has_invoice = true;
+        message.invoice = parse_invoice_node(invoice);
+    }
+    let successful_payment =
+        json::member(node, "successful_payment");
+    if successful_payment {
+        message.has_successful_payment = true;
+        message.successful_payment =
+            parse_successful_payment_node(successful_payment);
+    }
+    let refunded_payment = json::member(node, "refunded_payment");
+    if refunded_payment {
+        message.has_refunded_payment = true;
+        message.refunded_payment =
+            parse_refunded_payment_node(refunded_payment);
+    }
+    let game = json::member(node, "game");
+    if game {
+        message.has_game = true;
+        message.game = parse_game_node(game);
+    }
+    let forum_topic_created =
+        json::member(node, "forum_topic_created");
+    if forum_topic_created {
+        message.has_forum_topic_created = true;
+        message.forum_topic_created =
+            parse_forum_topic_created_node(forum_topic_created);
+    }
+    let forum_topic_edited =
+        json::member(node, "forum_topic_edited");
+    if forum_topic_edited {
+        message.has_forum_topic_edited = true;
+        message.forum_topic_edited =
+            parse_forum_topic_edited_node(forum_topic_edited);
+    }
+    message.forum_topic_closed =
+        node_has(node, "forum_topic_closed");
+    message.forum_topic_reopened =
+        node_has(node, "forum_topic_reopened");
+    message.general_forum_topic_hidden =
+        node_has(node, "general_forum_topic_hidden");
+    message.general_forum_topic_unhidden =
+        node_has(node, "general_forum_topic_unhidden");
     let new_members = json::member(node, "new_chat_members");
     if new_members {
         var child = new_members.first;

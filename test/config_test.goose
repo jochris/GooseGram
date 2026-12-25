@@ -2,9 +2,9 @@ import goosegram from "../";
 
 fn main() {
     assert(goosegram::library_name() == "GooseGram");
-    assert(goosegram::library_version() == "1.1.0");
+    assert(goosegram::library_version() == "1.2.0");
     assert(goosegram::GOOSEGRAM_VERSION_MAJOR == 1);
-    assert(goosegram::GOOSEGRAM_VERSION_MINOR == 1);
+    assert(goosegram::GOOSEGRAM_VERSION_MINOR == 2);
     assert(goosegram::GOOSEGRAM_VERSION_PATCH == 0);
 
     let options = goosegram::default_options();

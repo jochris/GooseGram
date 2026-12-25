@@ -11,7 +11,7 @@ Describe the bug clearly.
 
 ## GooseGram version
 
-Example: 1.1.0
+Example: 1.2.0
 
 ## Goose version
 

@@ -7,6 +7,47 @@ versioning.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- Payments: `send_invoice` and `create_invoice_link` with
+  `LabeledPrice` and `InvoiceOptions` for tips, provider data,
+  photo, buyer detail requests and flexible shipping, plus
+  `answer_shipping_query` and `answer_pre_checkout_query` with ok
+  and error shortcuts. Telegram Stars invoices in `XTR` are
+  validated to carry exactly one price, and subscription invoice
+  links must use the 2592000 second period with `XTR`.
+  `refund_star_payment` and `get_star_transactions` cover Star
+  refunds and transaction history with typed source and receiver
+  partners.
+- Games: `send_game`, `set_game_score` for chat messages,
+  `set_inline_game_score` for inline messages, and
+  `get_game_high_scores` with `get_inline_game_high_scores`.
+  `callback_is_game` tells a game callback query apart from a data
+  callback.
+- Stories: `post_story`, `edit_story`, `repost_story` and
+  `delete_story` for business connections, with photo and video
+  content by file id or URL, by local file path, or by uploaded
+  bytes through `post_story_upload` and `edit_story_upload`.
+  Location, suggested reaction, link and unique gift story areas
+  have constructors, and the active period is validated against
+  the four Bot API values before sending.
+- Forum topics: `create_forum_topic`, `edit_forum_topic` with an
+  explicit clear for the custom emoji icon, close, reopen, delete
+  and unpin-all for topics, plus edit, close, reopen, hide,
+  unhide and unpin-all for the general topic.
+- Message parsing covers invoice, successful and refunded
+  payment, game, forum topic created, edited, closed and
+  reopened, and general forum topic hidden and unhidden payloads,
+  with `is_topic_message` and `message_thread_id` on messages and
+  reply levels. `parse_invoice`, `parse_game`, `parse_story` and
+  `parse_forum_topic` parse the standalone objects.
+- Payment, game, story and forum examples, and a stage 2 test
+  covering invoice and shipping JSON, Stars validation, game
+  scores, story uploads and areas, forum topic calls and the new
+  message payloads against the mock transport.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added
