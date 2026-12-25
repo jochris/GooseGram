@@ -515,7 +515,7 @@ development but are not run against Telegram by the test suite.
 
 Run each test with `goose run test/<name>_test.goose` from the project
 root; a silent exit with status 0 is a pass. The HTTP mock test needs
-its server: start `python3 test/mock_server.py 18741`, then run the
+its server: start `goose test/mock_server.goose -- 18741`, then run the
 test with `MOCK_PORT=18741` in the environment. It verifies the plain
 HTTP transport, multipart upload encoding, file download bytes and
 Telegram-style error envelopes end to end, locally.

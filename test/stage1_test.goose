@@ -161,14 +161,14 @@ fn main() {
     goosegram::mock_push_ok(group_json);
     let file_group, file_group_error = goosegram::send_media_group(
         bot, chat, [
-            goosegram::input_document_file("test/mock_server.py",
+            goosegram::input_document_file("test/mock_server.goose",
                                            "satu"),
             goosegram::input_document_file("README.md", "dua"),
         ]);
     assert(goosegram::error_is_none(file_group_error));
     assert(file_group.len == 2);
     assert(last_body_contains("attach://media0"));
-    assert(last_body_contains("filename=\"mock_server.py\""));
+    assert(last_body_contains("filename=\"mock_server.goose\""));
     assert(last_body_contains("filename=\"README.md\""));
 
     let request_before = goosegram::mock_request_count();
