@@ -1,5 +1,7 @@
 # GooseGram
 
+[![CI](https://github.com/jochris/GooseGram/actions/workflows/ci.yml/badge.svg)](https://github.com/jochris/GooseGram/actions/workflows/ci.yml)
+
 GooseGram is a Telegram Bot API library for the
 [Goose](https://github.com/aardappel/goose) programming language, the
 Telegram companion of

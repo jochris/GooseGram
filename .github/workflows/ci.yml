@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Goose v2026.6
+        run: |
+          base="https://github.com/aardappel/goose/releases/download/v2026.6"
+          curl -fsSL -O "$base/goose-v2026.6-linux-x64.tar.gz"
+          curl -fsSL -O "$base/SHA256SUMS"
+          grep 'goose-v2026.6-linux-x64.tar.gz' SHA256SUMS | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/goose"
+          tar -xzf goose-v2026.6-linux-x64.tar.gz -C "$RUNNER_TEMP/goose"
+          echo "GOOSE=$RUNNER_TEMP/goose/goose-v2026.6-linux-x64/goose" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: bash .github/scripts/test.sh
